@@ -35,6 +35,8 @@ Monitor several NVIDIA GPU servers connected over a private Ethernet network. Ru
 
 5. Open <http://127.0.0.1:8080>. The JSON status API is at <http://127.0.0.1:8080/api/servers>.
 
+Both launch scripts stay in the foreground and print timestamped progress. The coordinator reports each poll and online/offline result; agents report metrics requests. Press Ctrl+C to stop them.
+
 To add a server, install and start its agent, add its name and URL to `servers.json`, then restart the coordinator. Names must be unique.
 
 ## Network and security

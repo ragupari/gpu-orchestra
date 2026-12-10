@@ -40,4 +40,5 @@ fi
 export GPU_ORCHESTRA_TOKEN
 
 cd "$project_dir"
+echo "Starting GPU agent on $agent_bind:$agent_port (Ctrl+C to stop)"
 exec "$python_bin" -m gpu_orchestra agent --bind "$agent_bind" --port "$agent_port"

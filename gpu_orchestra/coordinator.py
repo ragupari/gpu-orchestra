@@ -1,6 +1,7 @@
 """Poll an explicit set of agents and serve a local status dashboard."""
 
 import json
+import logging
 import threading
 import time
 import urllib.error
@@ -8,6 +9,8 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+logger = logging.getLogger(__name__)
 
 
 def load_config(path):
@@ -58,13 +61,22 @@ class Monitor:
             update = {"status": "offline", "error": str(exc)}
         with self.lock:
             self.state[name].update(update)
+        if update["status"] == "online":
+            logger.info("%s online: %d GPU(s)%s", name, len(snapshot["gpus"]),
+                        "; GPU metrics error: " + snapshot["gpu_error"]
+                        if snapshot.get("gpu_error") else "")
+        else:
+            logger.warning("%s offline: %s", name, update["error"])
 
     def run(self):
         while not self.stop_event.is_set():
-            for server in self.servers:
+            for number, server in enumerate(self.servers, start=1):
                 if self.stop_event.is_set():
                     break
+                logger.info("Polling %s (%d/%d)", server["name"], number,
+                            len(self.servers))
                 self.poll_one(server)
+            logger.info("Poll cycle complete; next cycle in %s seconds", self.interval)
             self.stop_event.wait(self.interval)
 
     def snapshot(self):
@@ -77,6 +89,10 @@ def make_dashboard_handler(monitor):
     dashboard = (Path(__file__).parent / "dashboard.html").read_bytes()
 
     class DashboardHandler(BaseHTTPRequestHandler):
+        def log_message(self, format, *args):
+            # Browser refreshes are routine; poll results are logged separately.
+            pass
+
         def do_GET(self):
             if self.path == "/":
                 body, content_type = dashboard, "text/html; charset=utf-8"
@@ -101,11 +117,14 @@ def serve_coordinator(config_path, token, bind, port):
     servers, interval = load_config(config_path)
     monitor = Monitor(servers, token, interval)
     worker = threading.Thread(target=monitor.run, daemon=True)
-    worker.start()
     server = ThreadingHTTPServer((bind, port), make_dashboard_handler(monitor))
+    logger.info("Coordinator listening on http://%s:%d with %d server(s); poll interval %s seconds",
+                bind, port, len(servers), interval)
+    worker.start()
     try:
         server.serve_forever()
     finally:
         monitor.stop_event.set()
         server.server_close()
         worker.join(timeout=6)
+        logger.info("Coordinator stopped")

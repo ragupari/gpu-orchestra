@@ -1,4 +1,5 @@
 import argparse
+import logging
 import os
 
 from .agent import serve_agent
@@ -16,6 +17,8 @@ def main():
     coordinator.add_argument("--bind", default="127.0.0.1")
     coordinator.add_argument("--port", type=int, default=8080)
     args = parser.parse_args()
+    logging.basicConfig(level=logging.INFO,
+                        format="%(asctime)s %(levelname)s %(message)s")
     try:
         if args.command == "agent":
             serve_agent(args.bind, args.port)

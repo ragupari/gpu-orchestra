@@ -43,5 +43,6 @@ if [ -z "$GPU_ORCHESTRA_TOKEN" ]; then
 fi
 export GPU_ORCHESTRA_TOKEN
 
+echo "Starting coordinator with $config_file at http://$dashboard_bind:$dashboard_port (Ctrl+C to stop)"
 exec "$python_bin" -m gpu_orchestra coordinator \
     --config "$config_file" --bind "$dashboard_bind" --port "$dashboard_port"
