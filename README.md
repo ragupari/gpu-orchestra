@@ -5,18 +5,33 @@ Monitor several NVIDIA GPU servers connected over a private Ethernet network. Ru
 ## Setup
 
 1. Copy this project to each GPU server and the coordinator. Install the NVIDIA driver and verify `nvidia-smi` runs on each GPU server.
-2. Generate a long random token, for example with `openssl rand -hex 32 > /secure/path/gpu-orchestra-token` and `chmod 600 /secure/path/gpu-orchestra-token`. Copy it securely to each host and set the **same** `GPU_ORCHESTRA_TOKEN` environment variable on every agent and the coordinator. Keep it out of the JSON config and shell history.
-3. On each GPU server, bind the agent to its private Ethernet IP (example):
+2. Generate a long random token on the coordinator and securely copy the **same token file** to each GPU server:
 
    ```sh
-   GPU_ORCHESTRA_TOKEN="$(cat /secure/path/gpu-orchestra-token)" python3 -m gpu_orchestra agent --bind 10.10.0.11 --port 8765
+   mkdir -p ~/.config/gpu-orchestra
+   openssl rand -hex 32 > ~/.config/gpu-orchestra/token
+   chmod 600 ~/.config/gpu-orchestra/token
    ```
+
+   Place that file at `~/.config/gpu-orchestra/token` on every GPU server and run `chmod 600` there too. Alternatively, set `GPU_ORCHESTRA_TOKEN_FILE` to its path on every host.
+
+3. On each GPU server, run the agent with **that server's private Ethernet IP** (example):
+
+   ```sh
+   ./run-agent.sh 10.10.0.11
+   ```
+
+   You can set a different port as the second argument, for example `./run-agent.sh 10.10.0.11 9000`. The agent process stays in the foreground; press Ctrl+C to stop it.
 
 4. On the coordinator, copy `servers.example.json` to `servers.json` and replace the names and private IP addresses with your servers. Start it:
 
    ```sh
-   GPU_ORCHESTRA_TOKEN="$(cat /secure/path/gpu-orchestra-token)" python3 -m gpu_orchestra coordinator --config servers.json
+   cp servers.example.json servers.json
+   # Edit servers.json with your server names and private IPs.
+   ./run-main.sh
    ```
+
+   To use a different config, bind address, or dashboard port: `./run-main.sh my-servers.json 127.0.0.1 8081`.
 
 5. Open <http://127.0.0.1:8080>. The JSON status API is at <http://127.0.0.1:8080/api/servers>.
 

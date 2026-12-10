@@ -1,0 +1,111 @@
+"""Poll an explicit set of agents and serve a local status dashboard."""
+
+import json
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+
+def load_config(path):
+    config = json.loads(Path(path).read_text(encoding="utf-8"))
+    servers = config.get("servers")
+    if not isinstance(servers, list) or not servers:
+        raise ValueError("Config must contain a nonempty servers list")
+    names = set()
+    for server in servers:
+        if not isinstance(server, dict) or not isinstance(server.get("name"), str):
+            raise ValueError("Each server needs a name and URL")
+        if server["name"] in names or not server["name"].strip():
+            raise ValueError("Server names must be unique and nonempty")
+        names.add(server["name"])
+        url = urllib.parse.urlsplit(server.get("url", ""))
+        if (url.scheme != "http" or not url.hostname or url.username or url.password
+                or url.path not in ("", "/") or url.query or url.fragment):
+            raise ValueError("Server URL must be an HTTP origin, e.g. http://10.0.0.2:8765")
+    interval = config.get("poll_interval_seconds", 10)
+    if not isinstance(interval, (int, float)) or not 2 <= interval <= 3600:
+        raise ValueError("poll_interval_seconds must be between 2 and 3600")
+    return servers, interval
+
+
+class Monitor:
+    def __init__(self, servers, token, interval):
+        self.servers = servers
+        self.token = token
+        self.interval = interval
+        self.lock = threading.Lock()
+        self.stop_event = threading.Event()
+        self.state = {s["name"]: {"name": s["name"], "url": s["url"],
+                                   "status": "waiting", "last_seen": None,
+                                   "snapshot": None, "error": None} for s in servers}
+
+    def poll_one(self, server):
+        name = server["name"]
+        request = urllib.request.Request(server["url"].rstrip("/") + "/metrics",
+                                         headers={"Authorization": "Bearer " + self.token})
+        try:
+            with urllib.request.urlopen(request, timeout=5) as response:
+                snapshot = json.load(response)
+            if not isinstance(snapshot, dict) or not isinstance(snapshot.get("gpus"), list):
+                raise ValueError("Invalid metrics response")
+            update = {"status": "online", "last_seen": time.time(),
+                      "snapshot": snapshot, "error": None}
+        except (OSError, ValueError, urllib.error.HTTPError) as exc:
+            update = {"status": "offline", "error": str(exc)}
+        with self.lock:
+            self.state[name].update(update)
+
+    def run(self):
+        while not self.stop_event.is_set():
+            for server in self.servers:
+                if self.stop_event.is_set():
+                    break
+                self.poll_one(server)
+            self.stop_event.wait(self.interval)
+
+    def snapshot(self):
+        with self.lock:
+            return {"generated_at": time.time(), "poll_interval_seconds": self.interval,
+                    "servers": list(json.loads(json.dumps(self.state)).values())}
+
+
+def make_dashboard_handler(monitor):
+    dashboard = (Path(__file__).parent / "dashboard.html").read_bytes()
+
+    class DashboardHandler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            if self.path == "/":
+                body, content_type = dashboard, "text/html; charset=utf-8"
+            elif self.path == "/api/servers":
+                body = json.dumps(monitor.snapshot()).encode("utf-8")
+                content_type = "application/json; charset=utf-8"
+            else:
+                self.send_error(404)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+    return DashboardHandler
+
+
+def serve_coordinator(config_path, token, bind, port):
+    servers, interval = load_config(config_path)
+    monitor = Monitor(servers, token, interval)
+    worker = threading.Thread(target=monitor.run, daemon=True)
+    worker.start()
+    server = ThreadingHTTPServer((bind, port), make_dashboard_handler(monitor))
+    try:
+        server.serve_forever()
+    finally:
+        monitor.stop_event.set()
+        server.server_close()
+        worker.join(timeout=6)

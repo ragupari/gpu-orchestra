@@ -1,0 +1,7 @@
+{
+  "poll_interval_seconds": 10,
+  "servers": [
+    {"name": "gpu-node-01", "url": "http://10.10.0.11:8765"},
+    {"name": "gpu-node-02", "url": "http://10.10.0.12:8765"}
+  ]
+}
