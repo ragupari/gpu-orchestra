@@ -10,6 +10,8 @@ import threading
 import time
 import xml.etree.ElementTree as ET
 
+from .nvml import collect_gpus_nvml
+
 
 GPU_FIELDS = (
     "index", "uuid", "name", "utilization.gpu", "memory.total",
@@ -298,26 +300,33 @@ def _parse_nvidia_csv(csv_text):
 
 
 def _collect_gpus_with_meta():
+    forced = os.environ.get("GPU_ORCHESTRA_BACKEND", "").strip().lower()
+    if forced != "nvidia-smi":
+        available, gpus, error, driver_version, cuda_version = collect_gpus_nvml()
+        if available:
+            return gpus, error, driver_version, cuda_version, "nvml"
+
     command = ["nvidia-smi", "-q", "-x"]
     try:
         result = subprocess.run(command, capture_output=True, text=True,
                                 timeout=5, check=True)
     except subprocess.CalledProcessError as exc:
         detail = (exc.stderr or exc.stdout or "").strip()
-        return [], (detail if detail else str(exc)), None, None
+        return [], (detail if detail else str(exc)), None, None, "nvidia-smi"
     except (FileNotFoundError, subprocess.TimeoutExpired, OSError) as exc:
-        return [], str(exc), None, None
+        return [], str(exc), None, None, "nvidia-smi"
 
     stdout = result.stdout or ""
     if stdout.lstrip().startswith("<"):
-        return parse_nvidia_xml(stdout)
+        gpus, error, driver_version, cuda_version = parse_nvidia_xml(stdout)
+        return gpus, error, driver_version, cuda_version, "nvidia-smi"
     gpus, error = _parse_nvidia_csv(stdout)
-    return gpus, error, None, None
+    return gpus, error, None, None, "nvidia-smi"
 
 
 def collect_gpus():
-    """Return ``(gpus, error)`` from ``nvidia-smi``."""
-    gpus, error, _, _ = _collect_gpus_with_meta()
+    """Return ``(gpus, error)`` from Direct NVML or ``nvidia-smi`` fallback."""
+    gpus, error, _, _, _ = _collect_gpus_with_meta()
     return gpus, error
 
 
@@ -408,7 +417,9 @@ def _net_rates():
 
 
 def collect_snapshot():
-    gpus, gpu_error, driver_version, cuda_version = _collect_gpus_with_meta()
+    started = time.perf_counter()
+    gpus, gpu_error, driver_version, cuda_version, backend = _collect_gpus_with_meta()
+    collect_ms = round((time.perf_counter() - started) * 1000.0, 2)
     try:
         load = [round(v, 2) for v in os.getloadavg()]
     except OSError:
@@ -416,6 +427,8 @@ def collect_snapshot():
     return {
         "hostname": socket.gethostname(),
         "timestamp": time.time(),
+        "telemetry_backend": backend,
+        "collect_ms": collect_ms,
         "cpu_count": os.cpu_count(),
         "cpu_percent": _cpu_percent(),
         "cpu_load_1m_5m_15m": load,

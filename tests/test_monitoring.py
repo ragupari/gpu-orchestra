@@ -1,3 +1,4 @@
+import ctypes
 import json
 import os
 import socket
@@ -12,7 +13,8 @@ from unittest.mock import patch
 
 from gpu_orchestra.agent import TelemetryCollector, _DaemonHTTPServer, make_agent_handler, serve_agent
 from gpu_orchestra.coordinator import Monitor, load_config, make_dashboard_handler
-from gpu_orchestra.metrics import collect_gpus, parse_nvidia_xml
+from gpu_orchestra.metrics import collect_gpus, collect_snapshot, parse_nvidia_xml
+from gpu_orchestra.nvml import DirectNVML, NVML_ERROR_INSUFFICIENT_SIZE, NVML_SUCCESS
 from gpu_orchestra.network import (
     PORT_MAX,
     PORT_MIN,
@@ -255,6 +257,173 @@ class MonitoringTests(unittest.TestCase):
         state = monitor.snapshot()['servers'][0]
         self.assertEqual(state['status'], 'offline')
         self.assertIsNotNone(state['last_seen'])
+
+    def test_direct_nvml_reader_and_error_handling(self):
+        class FakeNVML:
+            def nvmlInit_v2(self):
+                return NVML_SUCCESS
+
+            def nvmlShutdown(self):
+                return NVML_SUCCESS
+
+            def nvmlErrorString(self, code):
+                return f"error-{code}".encode()
+
+            def nvmlDeviceGetCount_v2(self, out_ptr):
+                out_ptr._obj.value = 1
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetHandleByIndex_v2(self, idx, out_ptr):
+                out_ptr._obj.value = 0x1000 + idx
+                return NVML_SUCCESS
+
+            def nvmlSystemGetDriverVersion(self, buf, size):
+                ctypes.memmove(buf, b"595.112\x00", 8)
+                return NVML_SUCCESS
+
+            def nvmlSystemGetCudaDriverVersion_v2(self, out_ptr):
+                out_ptr._obj.value = 12080
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetMinorNumber(self, h, out_ptr):
+                out_ptr._obj.value = 0
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetName(self, h, buf, size):
+                data = b"NVIDIA GeForce RTX 4070 Ti SUPER\x00"
+                ctypes.memmove(buf, data, len(data))
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetUUID(self, h, buf, size):
+                data = b"GPU-nvml-0001\x00"
+                ctypes.memmove(buf, data, len(data))
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetArchitecture(self, h, out_ptr):
+                out_ptr._obj.value = 8  # Ada Lovelace
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetCudaComputeCapability(self, h, maj_ptr, min_ptr):
+                maj_ptr._obj.value = 8
+                min_ptr._obj.value = 9
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetUtilizationRates(self, h, util_ptr):
+                util_ptr._obj.gpu = 74
+                util_ptr._obj.memory = 41
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetMemoryInfo_v2(self, h, mem_ptr):
+                mem_ptr._obj.total = 16376 * 1024 * 1024
+                mem_ptr._obj.used = 6144 * 1024 * 1024
+                mem_ptr._obj.free = 9782 * 1024 * 1024
+                mem_ptr._obj.reserved = 450 * 1024 * 1024
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetTemperature(self, h, sensor, out_ptr):
+                out_ptr._obj.value = 58
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetFanSpeed(self, h, out_ptr):
+                out_ptr._obj.value = 39
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetPowerUsage(self, h, out_ptr):
+                out_ptr._obj.value = 185400
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetEnforcedPowerLimit(self, h, out_ptr):
+                out_ptr._obj.value = 285000
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetClockInfo(self, h, kind, out_ptr):
+                out_ptr._obj.value = {0: 2640, 1: 2640, 2: 10501, 3: 2205}[kind]
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetPerformanceState(self, h, out_ptr):
+                out_ptr._obj.value = 2
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetCurrentClocksEventReasons(self, h, out_ptr):
+                out_ptr._obj.value = 0x4  # sw_power_cap
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetPcieThroughput(self, h, counter, out_ptr):
+                out_ptr._obj.value = 92000 if counter == 0 else 41000
+                return NVML_SUCCESS
+
+            def nvmlDeviceGetComputeRunningProcesses_v3(self, h, cnt_ptr, arr):
+                if arr is None:
+                    cnt_ptr._obj.value = 1
+                    return NVML_ERROR_INSUFFICIENT_SIZE
+                cnt_ptr._obj.value = 1
+                arr[0].pid = 7777
+                arr[0].usedGpuMemory = 4096 * 1024 * 1024
+                return NVML_SUCCESS
+
+            def nvmlSystemGetProcessName(self, pid, buf, size):
+                data = b"/usr/bin/python3\x00"
+                ctypes.memmove(buf, data, len(data))
+                return NVML_SUCCESS
+
+        def _wrap_lib(obj):
+            ns = type("FakeLib", (), {})()
+            for attr in dir(obj):
+                if attr.startswith("nvml"):
+                    fn = getattr(obj, attr)
+                    # Plain function wrapper allows setting .argtypes/.restype like ctypes._FuncPtr
+                    def _make(f):
+                        def _wrapped(*args):
+                            return f(*args)
+                        return _wrapped
+                    setattr(ns, attr, _make(fn))
+            return ns
+
+        reader = DirectNVML(lib=_wrap_lib(FakeNVML()))
+        avail, gpus, err, driver, cuda = reader.collect()
+        self.assertTrue(avail)
+        self.assertIsNone(err)
+        self.assertEqual(driver, '595.112')
+        self.assertEqual(cuda, '12.8')
+        self.assertEqual(len(gpus), 1)
+        g = gpus[0]
+        self.assertEqual(g['name'], 'NVIDIA GeForce RTX 4070 Ti SUPER')
+        self.assertEqual(g['architecture'], 'Ada Lovelace')
+        self.assertEqual(g['compute_cap'], '8.9')
+        self.assertEqual(g['utilization_percent'], 74.0)
+        self.assertEqual(g['memory_used_mib'], 6144.0)
+        self.assertEqual(g['memory_reserved_mib'], 450.0)
+        self.assertEqual(g['temperature_c'], 58.0)
+        self.assertEqual(g['fan_speed_percent'], 39.0)
+        self.assertEqual(g['power_w'], 185.4)
+        self.assertEqual(g['power_limit_w'], 285.0)
+        self.assertEqual(g['pstate'], 'P2')
+        self.assertEqual(g['throttle_reasons'], ['sw_power_cap'])
+        self.assertEqual(g['pcie']['tx_kbps'], 92000.0)
+        self.assertEqual(g['processes'][0]['pid'], 7777)
+        self.assertEqual(g['processes'][0]['used_memory_mib'], 4096.0)
+        reader.shutdown()
+
+        # Verify NVML init error surfaces human-readable string
+        class BrokenNVML:
+            def nvmlInit_v2(self):
+                return 18
+
+            def nvmlErrorString(self, code):
+                return b"Driver/library version mismatch"
+
+        broken = DirectNVML(lib=_wrap_lib(BrokenNVML()))
+        avail, gpus, err, _, _ = broken.collect()
+        self.assertTrue(avail)
+        self.assertEqual(gpus, [])
+        self.assertIn("Driver/library version mismatch", err)
+
+        # Verify snapshot records telemetry_backend="nvml" and collect_ms
+        with patch('gpu_orchestra.metrics.collect_gpus_nvml', return_value=(True, [g], None, '595.112', '12.8')):
+            snap = collect_snapshot()
+        self.assertEqual(snap['telemetry_backend'], 'nvml')
+        self.assertIsInstance(snap['collect_ms'], float)
+        self.assertEqual(snap['gpus'][0]['uuid'], 'GPU-nvml-0001')
 
     def test_realtime_sse_agent_to_coordinator_to_browser(self):
         agent_port = find_available_port('127.0.0.1', 7910)
