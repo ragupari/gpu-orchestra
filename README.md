@@ -55,9 +55,21 @@ Both launch scripts stay in the foreground and print timestamped progress. The c
 
 To add a server, install and start its agent, add its name and URL to `servers.json`, then restart the coordinator. Names must be unique.
 
+## Data-Parallel Task Execution
+
+Submit built-in data-parallel GPU workloads across all online servers from the dashboard (`+ Submit Task` / **Data-Parallel Jobs**) or from the CLI on the coordinator:
+
+```sh
+python3 -m gpu_orchestra submit gemm --size 6144 --repeats 8 --strategy adaptive --deadline 30
+python3 -m gpu_orchestra submit nn_train --samples 150000 --epochs 5 --strategy adaptive
+python3 -m gpu_orchestra submit monte_carlo --samples 200000000 --strategy equal
+```
+
+The coordinator splits work using live Direct NVML telemetry (`adaptive`) or evenly (`equal`), dispatches shards concurrently over authenticated `POST /tasks/run` (running on PyTorch CUDA if installed, with NumPy/Python fallback), tracks deadlines and speedup, and merges results in real time.
+
 ## Network and security
 
-All ports must be in **7000–7999**. Allow TCP port `7765` (or your chosen agent port) only from the coordinator in the host firewall. The bearer token protects agent metrics, but plain HTTP does **not** encrypt the token or readings; use an isolated trusted network or a VPN/TLS tunnel if the network is shared. The agent exposes read-only metrics and runs no remote commands.
+All ports must be in **7000–7999**. Allow TCP port `7765` (or your chosen agent port) only from the coordinator in the host firewall. The bearer token protects agent metrics and allow-listed data-parallel task endpoints (no arbitrary shell commands are executed), but plain HTTP does **not** encrypt the token or payloads; use an isolated trusted network or a VPN/TLS tunnel if the network is shared.
 
 Offline servers retain their last successful snapshot internally while the dashboard marks them offline and hides old GPU values. A working agent without `nvidia-smi` stays online and reports a GPU metrics error. CPU load and RAM readings come from Linux `/proc` and `os.getloadavg()`.
 

@@ -193,6 +193,44 @@
       color: var(--text-secondary); font: inherit; font-size: 0.8rem; font-weight: 600; cursor: pointer;
     }
     .btn-soft:hover { background: var(--surface-soft); color: var(--text); }
+    .btn-primary {
+      padding: 7px 14px; border-radius: 9px;
+      border: 0; background: var(--brand); color: #fff;
+      font: inherit; font-size: 0.82rem; font-weight: 600; cursor: pointer;
+      box-shadow: 0 3px 8px rgba(79, 109, 245, 0.25);
+    }
+    .btn-primary:hover { background: var(--brand-dark); }
+    .btn-primary:disabled { opacity: 0.55; cursor: not-allowed; }
+
+    .form-grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(170px, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .field label {
+      display: block; font-size: 0.74rem; font-weight: 700; text-transform: uppercase;
+      letter-spacing: 0.04em; color: var(--muted); margin-bottom: 5px;
+    }
+    .field input, .field select {
+      width: 100%; padding: 8px 10px; border-radius: 9px;
+      border: 1px solid var(--border-strong); background: var(--surface);
+      color: var(--text); font: inherit; font-size: 0.85rem;
+    }
+    .field input:focus, .field select:focus { outline: 2px solid var(--brand-soft); border-color: var(--brand); }
+    .node-checks { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; margin-bottom: 14px; }
+    .node-check {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 5px 10px; border-radius: 8px;
+      border: 1px solid var(--border-strong); background: var(--surface-soft);
+      font-size: 0.82rem; font-weight: 600; cursor: pointer;
+    }
+    .job-card { padding: 18px 20px; }
+    .job-metrics {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+      gap: 10px; margin: 12px 0; padding: 10px 12px;
+      background: var(--surface-soft); border: 1px solid var(--border); border-radius: 10px;
+    }
 
     .profile-chip {
       display: flex; align-items: center; gap: 10px;
@@ -504,6 +542,11 @@
       </button>
 
       <div class="nav-section">Cluster Management</div>
+      <button class="nav-item" data-view="jobs" type="button">
+        <svg viewBox="0 0 24 24"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
+        <span class="nav-label">Data-Parallel Jobs</span>
+        <span id="nav-jobs-count" class="nav-count num">0</span>
+      </button>
       <button class="nav-item" data-view="nodes" type="button">
         <svg viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="6" rx="2"></rect><rect x="2" y="14" width="20" height="6" rx="2"></rect><circle cx="6" cy="7" r="1"></circle><circle cx="6" cy="17" r="1"></circle></svg>
         <span class="nav-label">GPU Nodes</span>
@@ -544,6 +587,7 @@
         </div>
 
         <div class="topbar-right">
+          <button id="quick-submit-btn" class="btn-primary" type="button">+ Submit Task</button>
           <span id="live-chip" class="live-chip"><span class="live-dot"></span><span id="live-label">CONNECTING</span></span>
           <button id="pause-btn" class="btn-soft" type="button">Pause</button>
           <button id="bell-btn" class="icon-btn" type="button" title="View alerts" aria-label="View alerts">
@@ -699,6 +743,7 @@
                   <div class="tabs-inline">
                     <button id="tab-gpus" class="tab-btn active" type="button">GPU Nodes</button>
                     <button id="tab-procs" class="tab-btn" type="button">Processes</button>
+                    <button id="tab-jobs" class="tab-btn" type="button">Jobs</button>
                   </div>
                 </div>
                 <button class="link-btn" data-jump="nodes" type="button">See All</button>
@@ -718,6 +763,89 @@
             </div>
             <div id="inspector-body"></div>
           </div>
+        </section>
+
+        <!-- VIEW 1B: DATA-PARALLEL JOBS -->
+        <section id="view-jobs" class="view">
+          <div class="page-head">
+            <div>
+              <h1 class="page-title">Data-Parallel Jobs</h1>
+              <div class="breadcrumb">Cluster Management · Shard and execute GPU workloads across all online servers in parallel</div>
+            </div>
+          </div>
+
+          <div class="card" style="padding:18px 20px;margin-bottom:18px;">
+            <div class="card-head">
+              <h2 class="card-title">Submit Data-Parallel Task</h2>
+              <span id="job-submit-status" class="cell-sub mono"></span>
+            </div>
+
+            <form id="job-form">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="job-task">Workload</label>
+                  <select id="job-task">
+                    <option value="gemm">Distributed Matrix Multiply (GEMM)</option>
+                    <option value="nn_train">Data-Parallel NN Training (Sync FedAvg)</option>
+                    <option value="monte_carlo">Distributed Monte Carlo π</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="job-strategy">Sharding Strategy</label>
+                  <select id="job-strategy">
+                    <option value="adaptive">Adaptive (NVML Telemetry-Aware)</option>
+                    <option value="equal">Equal Split (1/N per Server)</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="job-deadline">Deadline (Seconds)</label>
+                  <input id="job-deadline" type="number" min="1" max="3600" value="30">
+                </div>
+
+                <!-- Dynamic params: GEMM -->
+                <div class="field param-gemm">
+                  <label for="param-gemm-size">Matrix Size N (N×N)</label>
+                  <input id="param-gemm-size" type="number" min="64" max="16384" step="64" value="6144">
+                </div>
+                <div class="field param-gemm">
+                  <label for="param-gemm-repeats">Repeats</label>
+                  <input id="param-gemm-repeats" type="number" min="1" max="50" value="8">
+                </div>
+
+                <!-- Dynamic params: NN Train -->
+                <div class="field param-nn" style="display:none;">
+                  <label for="param-nn-samples">Total Samples</label>
+                  <input id="param-nn-samples" type="number" min="1000" max="5000000" step="10000" value="150000">
+                </div>
+                <div class="field param-nn" style="display:none;">
+                  <label for="param-nn-epochs">Epochs</label>
+                  <input id="param-nn-epochs" type="number" min="1" max="30" value="5">
+                </div>
+                <div class="field param-nn" style="display:none;">
+                  <label for="param-nn-batch">Batch Size</label>
+                  <input id="param-nn-batch" type="number" min="32" max="8192" step="32" value="512">
+                </div>
+
+                <!-- Dynamic params: Monte Carlo -->
+                <div class="field param-mc" style="display:none;">
+                  <label for="param-mc-samples">Total Samples</label>
+                  <input id="param-mc-samples" type="number" min="10000" max="2000000000" step="10000000" value="200000000">
+                </div>
+              </div>
+
+              <div class="field" style="margin-bottom:8px;">
+                <label>Participating GPU Servers (leave all checked to run across full cluster)</label>
+                <div id="job-node-checks" class="node-checks"></div>
+              </div>
+
+              <div style="display:flex;align-items:center;gap:12px;flex-wrap:wrap;">
+                <button id="launch-job-btn" class="btn-primary" type="submit">Launch Data-Parallel Job</button>
+                <span class="cell-sub">Shards execute concurrently on each node's CUDA GPU and merge on the coordinator.</span>
+              </div>
+            </form>
+          </div>
+
+          <div id="jobs-feed" class="nodes-grid"></div>
         </section>
 
         <!-- VIEW 2: GPU NODES (Full NVML Metrics) -->
@@ -1217,11 +1345,48 @@
       return wrap;
     }
 
-    function renderFleetTable(container, servers, mode) {
+    function renderFleetTable(container, servers, mode, jobs = []) {
       container.replaceChildren();
       const table = el('table', 'fleet-table');
       const thead = el('thead');
       const htr = el('tr');
+
+      if (mode === 'jobs') {
+        for (const h of ['No', 'Job', 'Strategy / Nodes', 'Wall / Deadline', 'Result', 'Status']) htr.appendChild(el('th', '', h));
+        thead.appendChild(htr);
+        table.appendChild(thead);
+        const tbody = el('tbody');
+        jobs.slice(0, 8).forEach((j, i) => {
+          const tr = el('tr');
+          tr.addEventListener('click', () => switchView('jobs'));
+          const statusKey = j.status === 'failed' ? 'offline'
+            : (j.status === 'running' ? 'active' : (j.met_deadline === false ? 'throttled' : 'idle'));
+          const statusLabel = j.status === 'completed'
+            ? (j.met_deadline === false ? 'Over Deadline' : 'Completed')
+            : (j.status === 'running' ? `${j.progress_pct}%` : 'Failed');
+          const resText = formatJobResult(j);
+          tr.append(
+            el('td', 'num', String(i + 1)),
+            (() => { const td = el('td'); td.append(el('div', 'cell-main', j.task), el('div', 'cell-sub mono', j.id)); return td; })(),
+            (() => { const td = el('td'); td.append(el('div', 'cell-main', j.strategy), el('div', 'cell-sub', `${(j.shards || []).length} nodes`)); return td; })(),
+            (() => { const td = el('td', 'mono'); td.append(el('div', 'cell-main', j.wall_ms != null ? `${(j.wall_ms / 1000).toFixed(2)}s` : 'Running'), el('div', 'cell-sub', j.deadline_seconds ? `limit ${j.deadline_seconds}s` : 'no limit')); return td; })(),
+            el('td', 'mono cell-sub', resText),
+            (() => { const td = el('td'); td.appendChild(el('span', 'status-pill ' + statusKey, statusLabel)); return td; })()
+          );
+          tbody.appendChild(tr);
+        });
+        if (!jobs.length) {
+          const tr = el('tr');
+          const td = el('td', 'cell-sub', 'No data-parallel jobs yet — click "+ Submit Task" to run one across all 3 GPUs.');
+          td.colSpan = 6;
+          td.style.textAlign = 'center';
+          tr.appendChild(td);
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        container.appendChild(table);
+        return;
+      }
 
       if (mode === 'processes') {
         for (const h of ['No', 'Node', 'GPU', 'PID / Type', 'Process', 'VRAM']) htr.appendChild(el('th', '', h));
@@ -1344,12 +1509,131 @@
       container.appendChild(table);
     }
 
+    function formatJobResult(j) {
+      if (j.error) return j.error.slice(0, 60);
+      const r = j.result;
+      if (!r) return j.stage || 'Running…';
+      if (j.task === 'gemm') return `${r.cluster_tflops} TFLOPS · ${r.matrix_shape} ×${r.repeats}`;
+      if (j.task === 'monte_carlo') return `π ≈ ${r.pi_estimate} · ${r.cluster_msamples_per_sec} M/s`;
+      if (j.task === 'nn_train') return `Acc ${r.final_accuracy}% · Loss ${r.final_loss} · ${r.cluster_samples_per_sec} samp/s`;
+      return JSON.stringify(r);
+    }
+
+    const uncheckedNodes = new Set();
+
+    function syncNodeCheckboxes(servers) {
+      const container = $('job-node-checks');
+      if (!container) return;
+      const existingNames = [...container.querySelectorAll('input[type=checkbox]')].map(i => i.value).join(',');
+      const nextNames = servers.map(s => `${s.name}:${s.status}`).join(',');
+      if (container.dataset.sig === nextNames) return;
+      container.dataset.sig = nextNames;
+      container.replaceChildren();
+      for (const srv of servers) {
+        const lbl = el('label', 'node-check');
+        const cb = document.createElement('input');
+        cb.type = 'checkbox';
+        cb.value = srv.name;
+        cb.checked = srv.status === 'online' && !uncheckedNodes.has(srv.name);
+        cb.disabled = srv.status !== 'online';
+        cb.addEventListener('change', () => {
+          if (cb.checked) uncheckedNodes.delete(srv.name);
+          else uncheckedNodes.add(srv.name);
+        });
+        lbl.append(cb, document.createTextNode(`${srv.name}${srv.status === 'online' ? '' : ' (offline)'}`));
+        container.appendChild(lbl);
+      }
+    }
+
+    function renderJobsFeed(jobs) {
+      const feed = $('jobs-feed');
+      if (!feed) return;
+      feed.replaceChildren();
+      if (!jobs.length) {
+        const empty = el('div', 'card job-card');
+        empty.appendChild(el('p', 'cell-sub', 'No data-parallel jobs submitted yet. Pick a workload above and click "Launch Data-Parallel Job".'));
+        feed.appendChild(empty);
+        return;
+      }
+      for (const j of jobs) {
+        const card = el('div', 'card job-card');
+        const head = el('div', 'card-head');
+        const left = el('div');
+        left.append(
+          el('h3', 'card-title', `${j.task.toUpperCase()} · ${j.id}`),
+          el('div', 'cell-sub mono', `${j.strategy} split · ${j.total_units.toLocaleString()} ${j.unit_label} · ${j.stage}`)
+        );
+        const pillKey = j.status === 'failed' ? 'offline'
+          : (j.status === 'running' ? 'active' : (j.met_deadline === false ? 'throttled' : 'idle'));
+        const pillLabel = j.status === 'completed'
+          ? (j.met_deadline === false ? 'Completed (Late)' : 'Completed On Time')
+          : (j.status === 'running' ? `Running ${j.progress_pct}%` : 'Failed');
+        head.append(left, el('span', 'status-pill ' + pillKey, pillLabel));
+        card.appendChild(head);
+
+        // Progress bar
+        const bar = el('div', 'bar');
+        const fill = el('div', 'bar-fill');
+        fill.style.width = `${Math.min(100, Math.max(0, j.progress_pct || 0))}%`;
+        fill.style.background = pillKey === 'offline' ? '#ef4444' : (pillKey === 'idle' ? '#16a34a' : '#4f6df5');
+        bar.appendChild(fill);
+        card.appendChild(bar);
+
+        // Summary metrics strip
+        const strip = el('div', 'job-metrics');
+        const addM = (k, v) => {
+          const d = el('div');
+          d.append(el('div', 'host-k', k), el('div', 'host-v mono', v));
+          strip.appendChild(d);
+        };
+        addM('Wall Time', j.wall_ms != null ? `${(j.wall_ms / 1000).toFixed(2)} s` : `${((Date.now() / 1000) - j.created_at).toFixed(1)} s`);
+        addM('Deadline', j.deadline_seconds != null ? `${j.deadline_seconds} s` : 'None');
+        addM('Parallel Speedup', j.speedup != null ? `${j.speedup}×` : '—');
+        addM('Merged Result', formatJobResult(j));
+        card.appendChild(strip);
+
+        if (j.error) card.appendChild(el('div', 'error-banner mono', j.error));
+
+        // Per-node shard breakdown table
+        const table = el('table', 'fleet-table');
+        const thead = el('thead');
+        const htr = el('tr');
+        for (const h of ['Node', 'Shard Weight', 'Units', 'Backend / GPU', 'Compute Time', 'Throughput', 'Status']) {
+          htr.appendChild(el('th', '', h));
+        }
+        thead.appendChild(htr);
+        table.appendChild(thead);
+        const tbody = el('tbody');
+        for (const sh of (j.shards || [])) {
+          const tr = el('tr');
+          const shKey = sh.status === 'completed' ? 'idle' : (sh.status === 'failed' ? 'offline' : 'active');
+          tr.append(
+            el('td', 'cell-main', sh.name),
+            el('td', 'mono', `${sh.weight_pct}%`),
+            el('td', 'mono', sh.units.toLocaleString()),
+            el('td', 'mono cell-sub', sh.backend ? `${sh.backend} (${sh.device_name || 'GPU'})` : 'Pending'),
+            el('td', 'mono', sh.compute_ms != null ? `${sh.compute_ms} ms` : '—'),
+            el('td', 'mono', sh.throughput || '—'),
+            (() => { const td = el('td'); td.appendChild(el('span', 'status-pill ' + shKey, sh.status)); return td; })()
+          );
+          tbody.appendChild(tr);
+        }
+        table.appendChild(tbody);
+        card.appendChild(table);
+        feed.appendChild(card);
+      }
+    }
+
     function render(data) {
       if (!data) return;
       lastData = data;
       if (paused) return;
 
       const servers = data.servers || [];
+      const jobs = data.jobs || [];
+      const runningJobs = jobs.filter(j => j.status === 'running').length;
+      $('nav-jobs-count').textContent = String(runningJobs || jobs.length);
+      $('nav-jobs-count').className = 'nav-count num' + (runningJobs > 0 ? ' alert' : '');
       const onlineServers = servers.filter(s => s.status === 'online');
 
       let totalGpus = 0, activeGpus = 0, idleGpus = 0, alertCount = 0;
@@ -1454,7 +1738,13 @@
       renderTopology(servers);
 
       // Dashboard Right Table
-      renderFleetTable($('dashboard-table-wrap'), servers, dashboardTab);
+      renderFleetTable($('dashboard-table-wrap'), servers, dashboardTab, jobs);
+
+      // View 1B: Data-Parallel Jobs
+      syncNodeCheckboxes(servers);
+      if (currentView === 'jobs') {
+        renderJobsFeed(jobs);
+      }
 
       // Dashboard Selected GPU Inspector
       const insp = $('inspector-card');
@@ -1578,13 +1868,71 @@
       dashboardTab = 'gpus';
       $('tab-gpus').classList.add('active');
       $('tab-procs').classList.remove('active');
+      $('tab-jobs').classList.remove('active');
       if (lastData) render(lastData);
     });
     $('tab-procs').addEventListener('click', () => {
       dashboardTab = 'processes';
       $('tab-procs').classList.add('active');
       $('tab-gpus').classList.remove('active');
+      $('tab-jobs').classList.remove('active');
       if (lastData) render(lastData);
+    });
+    $('tab-jobs').addEventListener('click', () => {
+      dashboardTab = 'jobs';
+      $('tab-jobs').classList.add('active');
+      $('tab-gpus').classList.remove('active');
+      $('tab-procs').classList.remove('active');
+      if (lastData) render(lastData);
+    });
+    $('quick-submit-btn').addEventListener('click', () => switchView('jobs'));
+
+    function updateTaskParamVisibility() {
+      const t = $('job-task').value;
+      document.querySelectorAll('.param-gemm').forEach(n => { n.style.display = t === 'gemm' ? '' : 'none'; });
+      document.querySelectorAll('.param-nn').forEach(n => { n.style.display = t === 'nn_train' ? '' : 'none'; });
+      document.querySelectorAll('.param-mc').forEach(n => { n.style.display = t === 'monte_carlo' ? '' : 'none'; });
+    }
+    $('job-task').addEventListener('change', updateTaskParamVisibility);
+    updateTaskParamVisibility();
+
+    $('job-form').addEventListener('submit', async ev => {
+      ev.preventDefault();
+      const task = $('job-task').value;
+      const strategy = $('job-strategy').value;
+      const deadline = parseFloat($('job-deadline').value) || 30;
+      const params = {};
+      if (task === 'gemm') {
+        params.size = parseInt($('param-gemm-size').value, 10) || 4096;
+        params.repeats = parseInt($('param-gemm-repeats').value, 10) || 5;
+      } else if (task === 'nn_train') {
+        params.samples = parseInt($('param-nn-samples').value, 10) || 120000;
+        params.epochs = parseInt($('param-nn-epochs').value, 10) || 4;
+        params.batch_size = parseInt($('param-nn-batch').value, 10) || 512;
+      } else {
+        params.samples = parseInt($('param-mc-samples').value, 10) || 200000000;
+      }
+      const checked = [...$('job-node-checks').querySelectorAll('input[type=checkbox]:checked')].map(c => c.value);
+      const body = { task, strategy, deadline_seconds: deadline, params };
+      if (checked.length) body.nodes = checked;
+
+      const btn = $('launch-job-btn');
+      btn.disabled = true;
+      $('job-submit-status').textContent = 'Submitting…';
+      try {
+        const resp = await fetch('/api/jobs', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(body),
+        });
+        const data = await resp.json();
+        if (!resp.ok) throw new Error(data.error || `HTTP ${resp.status}`);
+        $('job-submit-status').textContent = `Launched ${data.id} across ${data.shards.length} node(s)`;
+      } catch (err) {
+        $('job-submit-status').textContent = `Error: ${err.message}`;
+      } finally {
+        btn.disabled = false;
+      }
     });
 
     $('map-in').addEventListener('click', () => { mapZoom = Math.min(1.45, mapZoom + 0.15); if (lastData) renderTopology(lastData.servers || []); });

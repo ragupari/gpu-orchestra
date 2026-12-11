@@ -15,6 +15,7 @@ from gpu_orchestra.agent import TelemetryCollector, _DaemonHTTPServer, make_agen
 from gpu_orchestra.coordinator import Monitor, load_config, make_dashboard_handler
 from gpu_orchestra.metrics import collect_gpus, collect_snapshot, parse_nvidia_xml
 from gpu_orchestra.nvml import DirectNVML, NVML_ERROR_INSUFFICIENT_SIZE, NVML_SUCCESS
+from gpu_orchestra.tasks import compute_shards
 from gpu_orchestra.network import (
     PORT_MAX,
     PORT_MIN,
@@ -470,6 +471,118 @@ class MonitoringTests(unittest.TestCase):
                 collector.stop()
                 for w in watchers:
                     w.join(timeout=2)
+
+    def test_adaptive_vs_equal_sharding(self):
+        states = [
+            {
+                'name': 'idle-node', 'url': 'http://10.0.0.1:7765', 'status': 'online',
+                'snapshot': {'gpus': [{'utilization_percent': 0, 'memory_total_mib': 16384, 'memory_free_mib': 16000}]},
+            },
+            {
+                'name': 'busy-node', 'url': 'http://10.0.0.2:7765', 'status': 'online',
+                'snapshot': {'gpus': [{'utilization_percent': 90, 'memory_total_mib': 16384, 'memory_free_mib': 2000}]},
+            },
+            {
+                'name': 'offline-node', 'url': 'http://10.0.0.3:7765', 'status': 'offline',
+                'snapshot': None,
+            },
+        ]
+        adaptive = compute_shards(states, 1000, strategy='adaptive')
+        self.assertEqual(len(adaptive), 2)
+        self.assertEqual(sum(s['units'] for s in adaptive), 1000)
+        self.assertGreater(adaptive[0]['units'], adaptive[1]['units'])
+
+        equal = compute_shards(states, 1000, strategy='equal')
+        self.assertEqual([s['units'] for s in equal], [500, 500])
+
+    def test_three_node_data_parallel_jobs_e2e(self):
+        token = 'dp-secret'
+        agent_ports = []
+        p = 7930
+        for _ in range(3):
+            p = find_available_port('127.0.0.1', p)
+            agent_ports.append(p)
+            p += 1
+        dash_port = find_available_port('127.0.0.1', p)
+
+        agent_srvs = []
+        servers_cfg = []
+        for idx, port in enumerate(agent_ports, start=1):
+            srv = _DaemonHTTPServer(('127.0.0.1', port), make_agent_handler(token))
+            threading.Thread(target=srv.serve_forever, daemon=True).start()
+            agent_srvs.append(srv)
+            servers_cfg.append({'name': f'gpu-0{idx}', 'url': f'http://127.0.0.1:{port}'})
+
+        monitor = Monitor(servers_cfg, token, 10)
+        # Seed live NVML-like state so all 3 nodes are immediately online
+        for idx, sc in enumerate(servers_cfg):
+            monitor._apply_snapshot(sc['name'], {
+                'hostname': sc['name'], 'timestamp': time.time(),
+                'gpus': [{'index': 0, 'name': 'RTX 4070 Ti SUPER',
+                          'utilization_percent': idx * 20,
+                          'memory_total_mib': 16376, 'memory_free_mib': 15000 - idx * 2000}],
+                'gpu_error': None,
+            }, mode='stream')
+
+        dash_srv = _DaemonHTTPServer(('127.0.0.1', dash_port), make_dashboard_handler(monitor))
+        threading.Thread(target=dash_srv.serve_forever, daemon=True).start()
+
+        def submit_and_wait(spec):
+            req = urllib.request.Request(
+                f'http://127.0.0.1:{dash_port}/api/jobs',
+                data=json.dumps(spec).encode('utf-8'),
+                headers={'Content-Type': 'application/json'},
+                method='POST',
+            )
+            with urllib.request.urlopen(req, timeout=5) as resp:
+                self.assertEqual(resp.status, 202)
+                job = json.loads(resp.read().decode('utf-8'))
+            jid = job['id']
+            for _ in range(80):
+                time.sleep(0.05)
+                with urllib.request.urlopen(f'http://127.0.0.1:{dash_port}/api/jobs/{jid}', timeout=5) as r:
+                    job = json.loads(r.read().decode('utf-8'))
+                if job['status'] in ('completed', 'failed'):
+                    return job
+            self.fail(f'Job {jid} timed out')
+
+        try:
+            # 1. Distributed GEMM (adaptive split)
+            j_gemm = submit_and_wait({
+                'task': 'gemm', 'strategy': 'adaptive', 'deadline_seconds': 30,
+                'params': {'size': 64, 'repeats': 2, 'seed': 7},
+            })
+            self.assertEqual(j_gemm['status'], 'completed', j_gemm.get('error'))
+            self.assertTrue(j_gemm['met_deadline'])
+            self.assertEqual(len(j_gemm['shards']), 3)
+            self.assertEqual(sum(s['units'] for s in j_gemm['shards']), 64)
+            self.assertGreater(j_gemm['shards'][0]['units'], j_gemm['shards'][2]['units'])
+            self.assertEqual(j_gemm['result']['matrix_shape'], '64 x 64')
+
+            # 2. Distributed Monte Carlo Pi (equal split)
+            j_mc = submit_and_wait({
+                'task': 'monte_carlo', 'strategy': 'equal', 'deadline_seconds': 30,
+                'params': {'samples': 60000, 'seed': 11},
+            })
+            self.assertEqual(j_mc['status'], 'completed', j_mc.get('error'))
+            self.assertEqual([s['units'] for s in j_mc['shards']], [20000, 20000, 20000])
+            self.assertAlmostEqual(j_mc['result']['pi_estimate'], 3.14, delta=0.1)
+
+            # 3. Synchronous Data-Parallel NN Training (2 epochs across all 3 nodes)
+            j_nn = submit_and_wait({
+                'task': 'nn_train', 'strategy': 'adaptive', 'deadline_seconds': 30,
+                'params': {'samples': 600, 'features': 16, 'hidden': 32, 'classes': 4, 'epochs': 2, 'batch_size': 64},
+            })
+            self.assertEqual(j_nn['status'], 'completed', j_nn.get('error'))
+            self.assertEqual(len(j_nn['epoch_history']), 2)
+            self.assertEqual(j_nn['result']['total_samples_processed'], 1200)
+        finally:
+            monitor.stop()
+            dash_srv.shutdown()
+            dash_srv.server_close()
+            for srv in agent_srvs:
+                srv.shutdown()
+                srv.server_close()
 
 
 if __name__ == '__main__':

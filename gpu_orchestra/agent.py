@@ -10,10 +10,12 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .metrics import collect_snapshot
 from .network import resolve_bind_address, validate_port
+from .tasks import execute_shard
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_SAMPLE_INTERVAL = 1.0
+MAX_TASK_BODY_BYTES = 16 * 1024 * 1024
 
 
 class _DaemonHTTPServer(ThreadingHTTPServer):
@@ -142,6 +144,44 @@ def make_agent_handler(token, collector=None):
                         time.sleep(DEFAULT_SAMPLE_INTERVAL)
             except (BrokenPipeError, ConnectionResetError, OSError):
                 logger.info("Stream disconnected for %s", self.client_address[0])
+
+        def do_POST(self):
+            if self.path != "/tasks/run":
+                self.send_error(404)
+                return
+            if not self._authorized():
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self.send_error(400, "Invalid Content-Length")
+                return
+            if length <= 0 or length > MAX_TASK_BODY_BYTES:
+                self.send_error(413 if length > MAX_TASK_BODY_BYTES else 400, "Invalid body size")
+                return
+            raw = self.rfile.read(length)
+            try:
+                payload = json.loads(raw.decode("utf-8"))
+                task_name = payload.get("task", "unknown")
+                logger.info("Running data-parallel shard '%s' from %s", task_name, self.client_address[0])
+                result = execute_shard(payload)
+                body = json.dumps({"ok": True, "result": result}).encode("utf-8")
+                status = 200
+                logger.info("Completed shard '%s' (%s) in %.1f ms",
+                            task_name, result.get("backend", "?"), result.get("compute_ms", 0.0))
+            except (ValueError, KeyError, json.JSONDecodeError) as exc:
+                body = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
+                status = 400
+            except Exception as exc:
+                logger.exception("Shard execution failed")
+                body = json.dumps({"ok": False, "error": str(exc)}).encode("utf-8")
+                status = 500
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
 
     return AgentHandler
 
