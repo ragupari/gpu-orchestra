@@ -138,7 +138,7 @@ def _run_gemm_shard(params):
     row_start = int(params["shard_start"])
     row_end = int(params["shard_end"])
     rows = row_end - row_start
-    seed = int(params.get("seed", 42))
+    seed = int(params.get("seed", 42)) & 0x7FFFFFFF
     if not 16 <= n <= 16384:
         raise ValueError("GEMM size must be between 16 and 16384")
     if not 1 <= repeats <= 50:
@@ -146,13 +146,14 @@ def _run_gemm_shard(params):
     if rows <= 0:
         raise ValueError("Empty shard")
 
+    eff_rows, eff_n = rows, n
     torch = _try_import_torch()
     if torch is not None and torch.cuda.is_available():
         device = torch.device("cuda:0")
         device_name = torch.cuda.get_device_name(0)
         gen_b = torch.Generator(device=device).manual_seed(seed)
         b = torch.randn((n, n), generator=gen_b, device=device, dtype=torch.float32)
-        gen_a = torch.Generator(device=device).manual_seed(seed + 10007 + row_start)
+        gen_a = torch.Generator(device=device).manual_seed((seed + 10007 + row_start) & 0x7FFFFFFF)
         a = torch.randn((rows, n), generator=gen_a, device=device, dtype=torch.float32)
         torch.cuda.synchronize(device)
         t0 = time.perf_counter()
@@ -166,13 +167,14 @@ def _run_gemm_shard(params):
         min_val = float(torch.min(c).item())
         max_val = float(torch.max(c).item())
         del a, b, c
+        torch.cuda.empty_cache()
         backend = "pytorch-cuda"
     else:
         np = _try_import_numpy()
         if np is not None:
             rng_b = np.random.default_rng(seed)
             b = rng_b.standard_normal((n, n), dtype=np.float32)
-            rng_a = np.random.default_rng(seed + 10007 + row_start)
+            rng_a = np.random.default_rng((seed + 10007 + row_start) & 0x7FFFFFFF)
             a = rng_a.standard_normal((rows, n), dtype=np.float32)
             t0 = time.perf_counter()
             c = None
@@ -191,7 +193,7 @@ def _run_gemm_shard(params):
             eff_rows = min(rows, 64)
             rng_b = random.Random(seed)
             b = [[rng_b.gauss(0.0, 1.0) for _ in range(eff_n)] for _ in range(eff_n)]
-            rng_a = random.Random(seed + 10007 + row_start)
+            rng_a = random.Random((seed + 10007 + row_start) & 0x7FFFFFFF)
             a = [[rng_a.gauss(0.0, 1.0) for _ in range(eff_n)] for _ in range(eff_rows)]
             t0 = time.perf_counter()
             c = []
@@ -209,7 +211,7 @@ def _run_gemm_shard(params):
             backend = "python-cpu"
             device_name = "CPU (Python)"
 
-    flops = 2.0 * rows * n * n * repeats
+    flops = 2.0 * eff_rows * eff_n * eff_n * repeats
     gflops = (flops / (compute_ms / 1000.0) / 1e9) if compute_ms > 0 else 0.0
     return {
         "backend": backend,
@@ -252,7 +254,7 @@ def merge_gemm_results(shard_results, wall_ms):
 
 def _run_monte_carlo_shard(params):
     samples = int(params["shard_end"]) - int(params["shard_start"])
-    seed = int(params.get("seed", 42)) + int(params["shard_start"])
+    seed = (int(params.get("seed", 42)) + int(params["shard_start"])) & 0x7FFFFFFF
     if not 1 <= samples <= 2_000_000_000:
         raise ValueError("Monte Carlo shard samples must be between 1 and 2,000,000,000")
 
@@ -271,9 +273,11 @@ def _run_monte_carlo_shard(params):
             x = torch.rand(step, generator=gen, device=device, dtype=torch.float32)
             y = torch.rand(step, generator=gen, device=device, dtype=torch.float32)
             hits += int(torch.sum((x * x + y * y) <= 1.0).item())
+            del x, y
             remaining -= step
         torch.cuda.synchronize(device)
         compute_ms = (time.perf_counter() - t0) * 1000.0
+        torch.cuda.empty_cache()
         backend = "pytorch-cuda"
     else:
         np = _try_import_numpy()
@@ -374,6 +378,10 @@ def _run_nn_train_epoch_shard(params):
         raise ValueError("NN shard samples must be between 1 and 5,000,000")
     if not 4 <= features <= 1024 or not 8 <= hidden <= 2048 or not 2 <= classes <= 100:
         raise ValueError("Invalid NN architecture dimensions")
+    if not 1 <= batch_size <= 65536:
+        raise ValueError("batch_size must be between 1 and 65536")
+    if not 0.0 < lr <= 10.0:
+        raise ValueError("lr must be in (0, 10]")
 
     flat_w = _decode_floats(weights_b64)
     n_w1 = features * hidden
@@ -383,14 +391,15 @@ def _run_nn_train_epoch_shard(params):
     if len(flat_w) != n_w1 + n_b1 + n_w2 + n_b2:
         raise ValueError("Weight vector length mismatch")
 
-    shard_seed = seed + 1009 * epoch + int(params["shard_start"])
+    seed_safe = seed & 0x7FFFFFFF
+    shard_seed = (seed_safe + 1009 * epoch + int(params["shard_start"])) & 0x7FFFFFFF
 
     torch = _try_import_torch()
     if torch is not None and torch.cuda.is_available():
         device = torch.device("cuda:0")
         device_name = torch.cuda.get_device_name(0)
         # Deterministic synthetic classification dataset with shared ground-truth teacher
-        gen_teacher = torch.Generator(device=device).manual_seed(seed + 777)
+        gen_teacher = torch.Generator(device=device).manual_seed((seed_safe + 777) & 0x7FFFFFFF)
         teacher = torch.randn((features, classes), generator=gen_teacher, device=device, dtype=torch.float32)
 
         gen_x = torch.Generator(device=device).manual_seed(shard_seed)
@@ -398,17 +407,17 @@ def _run_nn_train_epoch_shard(params):
         logits_true = x_all @ teacher
         y_all = torch.argmax(logits_true, dim=1)
 
-        w1 = torch.tensor(flat_w[:n_w1], device=device, dtype=torch.float32).view(features, hidden).requires_grad_(True)
-        b1 = torch.tensor(flat_w[n_w1:n_w1 + n_b1], device=device, dtype=torch.float32).requires_grad_(True)
-        w2 = torch.tensor(flat_w[n_w1 + n_b1:n_w1 + n_b1 + n_w2], device=device, dtype=torch.float32).view(hidden, classes).requires_grad_(True)
-        b2 = torch.tensor(flat_w[n_w1 + n_b1 + n_w2:], device=device, dtype=torch.float32).requires_grad_(True)
+        # Ensure every parameter is a true leaf tensor before enabling autograd
+        w1 = torch.tensor(flat_w[:n_w1], device=device, dtype=torch.float32).reshape(features, hidden).detach().clone().requires_grad_(True)
+        b1 = torch.tensor(flat_w[n_w1:n_w1 + n_b1], device=device, dtype=torch.float32).detach().clone().requires_grad_(True)
+        w2 = torch.tensor(flat_w[n_w1 + n_b1:n_w1 + n_b1 + n_w2], device=device, dtype=torch.float32).reshape(hidden, classes).detach().clone().requires_grad_(True)
+        b2 = torch.tensor(flat_w[n_w1 + n_b1 + n_w2:], device=device, dtype=torch.float32).detach().clone().requires_grad_(True)
 
         loss_fn = torch.nn.CrossEntropyLoss()
         torch.cuda.synchronize(device)
         t0 = time.perf_counter()
         loss_sum = 0.0
         correct = 0
-        steps = 0
         for start in range(0, samples, batch_size):
             xb = x_all[start:start + batch_size]
             yb = y_all[start:start + batch_size]
@@ -427,7 +436,6 @@ def _run_nn_train_epoch_shard(params):
                 b2.grad.zero_()
                 correct += int((out.argmax(dim=1) == yb).sum().item())
                 loss_sum += float(loss.item()) * xb.shape[0]
-            steps += 1
         torch.cuda.synchronize(device)
         compute_ms = (time.perf_counter() - t0) * 1000.0
         updated_flat = (
@@ -436,6 +444,8 @@ def _run_nn_train_epoch_shard(params):
             + w2.detach().reshape(-1).cpu().tolist()
             + b2.detach().reshape(-1).cpu().tolist()
         )
+        del teacher, x_all, logits_true, y_all, w1, b1, w2, b2
+        torch.cuda.empty_cache()
         avg_loss = loss_sum / samples
         acc = correct / samples
         backend = "pytorch-cuda"

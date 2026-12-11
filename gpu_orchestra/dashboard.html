@@ -1524,7 +1524,6 @@
     function syncNodeCheckboxes(servers) {
       const container = $('job-node-checks');
       if (!container) return;
-      const existingNames = [...container.querySelectorAll('input[type=checkbox]')].map(i => i.value).join(',');
       const nextNames = servers.map(s => `${s.name}:${s.status}`).join(',');
       if (container.dataset.sig === nextNames) return;
       container.dataset.sig = nextNames;
@@ -1586,7 +1585,7 @@
           d.append(el('div', 'host-k', k), el('div', 'host-v mono', v));
           strip.appendChild(d);
         };
-        addM('Wall Time', j.wall_ms != null ? `${(j.wall_ms / 1000).toFixed(2)} s` : `${((Date.now() / 1000) - j.created_at).toFixed(1)} s`);
+        addM('Wall Time', j.wall_ms != null ? `${(j.wall_ms / 1000).toFixed(2)} s` : `${Math.max(0, (Date.now() / 1000) - j.created_at).toFixed(1)} s`);
         addM('Deadline', j.deadline_seconds != null ? `${j.deadline_seconds} s` : 'None');
         addM('Parallel Speedup', j.speedup != null ? `${j.speedup}×` : '—');
         addM('Merged Result', formatJobResult(j));
@@ -1912,7 +1911,12 @@
       } else {
         params.samples = parseInt($('param-mc-samples').value, 10) || 200000000;
       }
-      const checked = [...$('job-node-checks').querySelectorAll('input[type=checkbox]:checked')].map(c => c.value);
+      const allOnlineCbs = [...$('job-node-checks').querySelectorAll('input[type=checkbox]:not(:disabled)')];
+      const checked = allOnlineCbs.filter(c => c.checked).map(c => c.value);
+      if (allOnlineCbs.length && !checked.length) {
+        $('job-submit-status').textContent = 'Select at least one online server.';
+        return;
+      }
       const body = { task, strategy, deadline_seconds: deadline, params };
       if (checked.length) body.nodes = checked;
 

@@ -687,6 +687,7 @@ class DirectNVML:
             count_fn.argtypes = [ctypes.POINTER(ctypes.c_uint)]
             rc = count_fn(ctypes.byref(count))
             if rc != NVML_SUCCESS:
+                self._initialized = False
                 return True, [], f"nvmlDeviceGetCount failed: {self._error_string(rc)}", None, None
 
             driver_version = self._call_string(("nvmlSystemGetDriverVersion",), None, 80)

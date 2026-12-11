@@ -153,6 +153,8 @@ class JobManager:
             lr = float(params.get("lr", 0.05))
             if not 100 <= samples <= 5_000_000 or not 1 <= epochs <= 30:
                 raise ValueError("NN training requires samples in 100..5,000,000 and epochs in 1..30")
+            if not 1 <= batch_size <= 65536 or not 0.0 < lr <= 10.0:
+                raise ValueError("NN training requires batch_size in 1..65536 and lr in (0, 10]")
             params.update({
                 "samples": samples, "features": features, "hidden": hidden,
                 "classes": classes, "epochs": epochs, "batch_size": batch_size,
@@ -259,12 +261,17 @@ class JobManager:
             return idx, self._send_shard(sh["url"], payload, timeout)
 
         with concurrent.futures.ThreadPoolExecutor(max_workers=len(shards)) as pool:
-            futures = [pool.submit(_dispatch, i, sh) for i, sh in enumerate(shards)]
-            for fut in concurrent.futures.as_completed(futures):
+            future_to_idx = {pool.submit(_dispatch, i, sh): i for i, sh in enumerate(shards)}
+            for fut in concurrent.futures.as_completed(future_to_idx):
+                idx = future_to_idx[fut]
                 try:
-                    idx, res = fut.result()
+                    _, res = fut.result()
                 except Exception as exc:
-                    raise RuntimeError(f"Shard failed: {exc}") from exc
+                    with self._lock:
+                        j = self._jobs[job_id]
+                        j["shards"][idx]["status"] = "failed"
+                        j["shards"][idx]["error"] = str(exc)
+                    raise RuntimeError(f"Shard {shards[idx]['name']} failed: {exc}") from exc
                 results_by_idx[idx] = res
                 completed_count += 1
                 with self._lock:
@@ -328,9 +335,17 @@ class JobManager:
 
             round_results = {}
             with concurrent.futures.ThreadPoolExecutor(max_workers=len(shards)) as pool:
-                futures = [pool.submit(_dispatch, i, sh) for i, sh in enumerate(shards)]
-                for fut in concurrent.futures.as_completed(futures):
-                    idx, res = fut.result()
+                future_to_idx = {pool.submit(_dispatch, i, sh): i for i, sh in enumerate(shards)}
+                for fut in concurrent.futures.as_completed(future_to_idx):
+                    idx = future_to_idx[fut]
+                    try:
+                        _, res = fut.result()
+                    except Exception as exc:
+                        with self._lock:
+                            j = self._jobs[job_id]
+                            j["shards"][idx]["status"] = "failed"
+                            j["shards"][idx]["error"] = str(exc)
+                        raise RuntimeError(f"Shard {shards[idx]['name']} failed on epoch {epoch}: {exc}") from exc
                     round_results[idx] = res
 
             ordered = [round_results[i] for i in range(len(shards))]
