@@ -3,115 +3,699 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>GPU Orchestra</title>
+  <title>GPU Orchestra — Real-Time Telemetry</title>
   <style>
-    :root { color-scheme: dark; --bg:#0f172a; --card:#1b2336; --border:#475569; --text:#f8fafc; --muted:#aebbd0; --green:#4ade80; --red:#f87171; --amber:#fbbf24; }
-    * { box-sizing:border-box; }
-    body { margin:0; background:var(--bg); color:var(--text); font:16px/1.5 system-ui,-apple-system,sans-serif; }
-    main { max-width:1200px; margin:auto; padding:32px 20px 64px; }
-    header { display:flex; align-items:flex-end; justify-content:space-between; gap:16px; flex-wrap:wrap; margin-bottom:28px; }
-    h1 { font-size:clamp(1.75rem,4vw,2.5rem); line-height:1.2; margin:0 0 4px; letter-spacing:-.03em; }
-    h2 { font-size:1.15rem; margin:0 0 14px; }
-    p { margin:0; }
-    .muted { color:var(--muted); }
-    .summary { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:12px; margin-bottom:24px; }
-    .tile,.server { background:var(--card); border:1px solid var(--border); border-radius:14px; }
-    .tile { padding:16px 20px; }
-    .tile strong { display:block; font-size:1.9rem; line-height:1.2; margin-top:5px; font-variant-numeric:tabular-nums; }
-    .servers { display:grid; gap:16px; }
-    .server { padding:20px; }
-    .server-top { display:flex; justify-content:space-between; align-items:flex-start; gap:12px; flex-wrap:wrap; }
-    .server h2 { margin-bottom:2px; }
-    .badge { border-radius:999px; padding:4px 10px; border:1px solid currentColor; font-size:.82rem; font-weight:700; }
-    .online { color:var(--green); } .offline { color:var(--red); } .waiting { color:var(--amber); }
-    .details { margin:12px 0 0; color:var(--muted); font-size:.9rem; overflow-wrap:anywhere; }
-    .gpu-grid { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,260px),1fr)); gap:12px; margin-top:18px; }
-    .gpu { background:#111b2e; border:1px solid #34425a; border-radius:10px; padding:16px; }
-    .gpu h3 { font-size:1rem; margin:0 0 12px; }
-    .metric { display:flex; justify-content:space-between; gap:16px; padding:5px 0; border-bottom:1px solid #34425a; }
-    .metric:last-child { border:0; }
-    .metric span { color:var(--muted); }
-    .metric strong { font-variant-numeric:tabular-nums; text-align:right; }
-    .error { color:var(--red); margin-top:12px; overflow-wrap:anywhere; }
-    #notice { min-height:1.5em; color:var(--muted); }
-    @media (max-width:600px) { .summary { grid-template-columns:1fr; } main { padding:24px 16px; } }
+    :root {
+      color-scheme: dark;
+      --bg: #0b1120;
+      --card: #131c31;
+      --subcard: #0e1628;
+      --border: #26344f;
+      --border-strong: #3b4f73;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+      --green: #4ade80;
+      --cyan: #38bdf8;
+      --purple: #c084fc;
+      --amber: #fbbf24;
+      --red: #f87171;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      background: var(--bg);
+      color: var(--text);
+      font: 14px/1.45 system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+    }
+    main { max-width: 1440px; margin: auto; padding: 24px 20px 64px; }
+    header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      flex-wrap: wrap;
+      margin-bottom: 20px;
+    }
+    h1 { font-size: clamp(1.5rem, 3vw, 2.1rem); line-height: 1.15; margin: 0 0 2px; letter-spacing: -.03em; }
+    h2 { font-size: 1.1rem; margin: 0; }
+    h3 { font-size: 0.98rem; margin: 0; }
+    p { margin: 0; }
+    .muted { color: var(--muted); }
+    .mono { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-variant-numeric: tabular-nums; }
+    .num { font-variant-numeric: tabular-nums; }
+
+    .header-right { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+    .live-pill {
+      display: inline-flex; align-items: center; gap: 7px;
+      padding: 5px 12px; border-radius: 999px;
+      background: #10241c; border: 1px solid #1f513c; color: var(--green);
+      font-size: 0.8rem; font-weight: 700; letter-spacing: .03em;
+    }
+    .live-pill.offline { background: #2a1419; border-color: #6b222c; color: var(--red); }
+    .live-pill.paused { background: #2a2210; border-color: #6b531b; color: var(--amber); }
+    .dot {
+      width: 8px; height: 8px; border-radius: 50%; background: currentColor;
+      animation: pulse 1.6s ease-in-out infinite;
+    }
+    .live-pill.paused .dot, .live-pill.offline .dot { animation: none; }
+    @keyframes pulse { 0%, 100% { opacity: 1; transform: scale(1); } 50% { opacity: .35; transform: scale(.8); } }
+
+    button.btn {
+      background: var(--card); color: var(--text); border: 1px solid var(--border-strong);
+      border-radius: 8px; padding: 6px 12px; font-size: 0.82rem; font-weight: 600; cursor: pointer;
+    }
+    button.btn:hover { background: #1c2944; }
+
+    .summary {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(180px, 1fr));
+      gap: 12px;
+      margin-bottom: 22px;
+    }
+    .tile, .server { background: var(--card); border: 1px solid var(--border); border-radius: 14px; }
+    .tile { padding: 14px 16px; }
+    .tile .label { font-size: 0.78rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+    .tile strong { display: block; font-size: 1.55rem; line-height: 1.25; margin-top: 4px; font-variant-numeric: tabular-nums; }
+    .tile .sub { font-size: 0.78rem; color: var(--muted); margin-top: 2px; }
+
+    .servers { display: grid; gap: 18px; }
+    .server { padding: 18px; }
+    .server-top {
+      display: flex; justify-content: space-between; align-items: flex-start;
+      gap: 12px; flex-wrap: wrap; padding-bottom: 12px; border-bottom: 1px solid var(--border);
+    }
+    .server-meta { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+    .badge {
+      border-radius: 999px; padding: 3px 10px; border: 1px solid currentColor;
+      font-size: 0.75rem; font-weight: 700; text-transform: uppercase; letter-spacing: .04em;
+    }
+    .pill {
+      border-radius: 6px; padding: 2px 8px; background: #1b2844; border: 1px solid var(--border-strong);
+      font-size: 0.76rem; color: #cbd5e1;
+    }
+    .pill.ok { background: #10241c; border-color: #1f513c; color: var(--green); }
+    .pill.warn { background: #2a2210; border-color: #6b531b; color: var(--amber); }
+    .pill.bad { background: #2a1419; border-color: #6b222c; color: var(--red); }
+    .online { color: var(--green); }
+    .offline { color: var(--red); }
+    .waiting { color: var(--amber); }
+
+    .host-bar {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(175px, 1fr));
+      gap: 10px;
+      margin-top: 12px;
+      padding: 10px 12px;
+      background: var(--subcard);
+      border: 1px solid var(--border);
+      border-radius: 10px;
+    }
+    .host-stat .k { font-size: 0.72rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); }
+    .host-stat .v { font-size: 0.92rem; font-weight: 600; margin-top: 2px; font-variant-numeric: tabular-nums; }
+
+    .error {
+      color: var(--red); background: #241217; border: 1px solid #5b212a;
+      border-radius: 8px; padding: 10px 12px; margin-top: 12px; overflow-wrap: anywhere; font-size: 0.86rem;
+    }
+
+    .gpu-grid { display: grid; gap: 14px; margin-top: 14px; }
+    .gpu {
+      background: var(--subcard);
+      border: 1px solid var(--border-strong);
+      border-radius: 12px;
+      padding: 16px;
+    }
+    .gpu-head {
+      display: flex; justify-content: space-between; align-items: center;
+      gap: 10px; flex-wrap: wrap; margin-bottom: 14px;
+    }
+    .gpu-title { display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+    .gpu-badges { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+
+    .gauges {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+      gap: 12px;
+      margin-bottom: 14px;
+    }
+    .gauge {
+      background: #111c33; border: 1px solid var(--border); border-radius: 10px; padding: 12px;
+      display: flex; flex-direction: column; gap: 6px;
+    }
+    .gauge-top { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+    .gauge-label { font-size: 0.75rem; text-transform: uppercase; letter-spacing: .05em; color: var(--muted); font-weight: 700; }
+    .gauge-value { font-size: 1.25rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+    .bar { height: 7px; border-radius: 999px; background: #1e293b; overflow: hidden; }
+    .bar-fill { height: 100%; border-radius: 999px; transition: width 0.25s ease; }
+    .spark { width: 100%; height: 28px; display: block; margin-top: 2px; }
+    .sub-grid {
+      display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 4px 10px; font-size: 0.78rem; color: var(--muted); margin-top: 2px;
+    }
+    .sub-grid strong { color: #e2e8f0; font-weight: 600; font-variant-numeric: tabular-nums; }
+
+    .sections {
+      display: grid;
+      grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+      gap: 12px;
+      margin-bottom: 12px;
+    }
+    .box {
+      background: #111c33; border: 1px solid var(--border); border-radius: 10px; padding: 11px 12px;
+    }
+    .box-title {
+      font-size: 0.74rem; text-transform: uppercase; letter-spacing: .05em;
+      color: var(--muted); font-weight: 700; margin-bottom: 8px;
+    }
+    .kv {
+      display: flex; justify-content: space-between; gap: 10px;
+      padding: 3px 0; border-bottom: 1px solid #1d2a44; font-size: 0.82rem;
+    }
+    .kv:last-child { border-bottom: 0; }
+    .kv span { color: var(--muted); }
+    .kv strong { text-align: right; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+
+    table.proc-table { width: 100%; border-collapse: collapse; font-size: 0.8rem; }
+    table.proc-table th, table.proc-table td {
+      text-align: left; padding: 5px 6px; border-bottom: 1px solid #1d2a44;
+    }
+    table.proc-table th { color: var(--muted); font-weight: 600; font-size: 0.74rem; text-transform: uppercase; }
+    table.proc-table tr:last-child td { border-bottom: 0; }
+    table.proc-table td.right, table.proc-table th.right { text-align: right; }
+
+    details.hw-details {
+      background: #0d1526; border: 1px solid var(--border); border-radius: 10px; padding: 8px 12px;
+    }
+    details.hw-details summary {
+      cursor: pointer; font-size: 0.8rem; font-weight: 600; color: var(--cyan); user-select: none;
+    }
+    .details-grid {
+      display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+      gap: 4px 18px; margin-top: 10px;
+    }
+
+    @media (max-width: 640px) {
+      main { padding: 16px 12px 48px; }
+    }
   </style>
 </head>
 <body>
   <main>
     <header>
-      <div><h1>GPU Orchestra</h1><p class="muted">Private network GPU monitoring</p></div>
-      <p id="notice" role="status" aria-live="polite">Connecting…</p>
+      <div>
+        <h1>GPU Orchestra</h1>
+        <p class="muted">Real-time multi-node NVIDIA GPU &amp; host telemetry</p>
+      </div>
+      <div class="header-right">
+        <span id="live-pill" class="live-pill"><span class="dot"></span><span id="live-label">CONNECTING</span></span>
+        <span id="notice" class="muted mono" role="status" aria-live="polite">Waiting for stream…</span>
+        <button id="pause-btn" class="btn" type="button">Pause</button>
+      </div>
     </header>
+
     <section class="summary" aria-label="Fleet summary">
-      <div class="tile"><span class="muted">Servers online</span><strong id="online-count">—</strong></div>
-      <div class="tile"><span class="muted">GPUs online</span><strong id="gpu-count">—</strong></div>
-      <div class="tile"><span class="muted">Servers offline</span><strong id="offline-count">—</strong></div>
+      <div class="tile"><div class="label">Servers online</div><strong id="online-count">—</strong><div id="offline-sub" class="sub">—</div></div>
+      <div class="tile"><div class="label">GPUs online</div><strong id="gpu-count">—</strong><div id="gpu-sub" class="sub">—</div></div>
+      <div class="tile"><div class="label">Avg GPU Util</div><strong id="avg-util">—</strong><div class="sub">Across active GPUs</div></div>
+      <div class="tile"><div class="label">Fleet VRAM</div><strong id="fleet-vram">—</strong><div id="fleet-vram-sub" class="sub">—</div></div>
+      <div class="tile"><div class="label">Fleet Power</div><strong id="fleet-power">—</strong><div id="fleet-power-sub" class="sub">—</div></div>
+      <div class="tile"><div class="label">Active Processes</div><strong id="fleet-procs">—</strong><div class="sub">Compute &amp; Graphics</div></div>
     </section>
-    <section aria-label="Servers"><div id="servers" class="servers"></div></section>
+
+    <section aria-label="Servers">
+      <div id="servers" class="servers"></div>
+    </section>
   </main>
+
   <script>
     const $ = id => document.getElementById(id);
-    const number = (value, unit = '') => value == null ? '—' : `${Math.round(value * 10) / 10}${unit}`;
-    const el = (tag, className, value) => {
+    const HISTORY_LIMIT = 60;
+    const gpuHistory = new Map();
+    const openDrawers = new Set();
+    let paused = false;
+    let lastData = null;
+
+    const fmt = (v, unit = '', digits = 1) => {
+      if (v == null || Number.isNaN(v)) return '—';
+      const factor = 10 ** digits;
+      return `${Math.round(v * factor) / factor}${unit}`;
+    };
+
+    const fmtRate = kbps => {
+      if (kbps == null) return '—';
+      if (kbps >= 1024 * 1024) return `${(kbps / (1024 * 1024)).toFixed(2)} GB/s`;
+      if (kbps >= 1024) return `${(kbps / 1024).toFixed(1)} MB/s`;
+      return `${Math.round(kbps)} KB/s`;
+    };
+
+    const fmtUptime = sec => {
+      if (sec == null) return '—';
+      const d = Math.floor(sec / 86400);
+      const h = Math.floor((sec % 86400) / 3600);
+      const m = Math.floor((sec % 3600) / 60);
+      if (d > 0) return `${d}d ${h}h ${m}m`;
+      if (h > 0) return `${h}h ${m}m`;
+      return `${m}m`;
+    };
+
+    const el = (tag, className, text) => {
       const node = document.createElement(tag);
       if (className) node.className = className;
-      if (value != null) node.textContent = value;
+      if (text != null) node.textContent = text;
       return node;
     };
-    function metric(parent, label, value) {
-      const row = el('div', 'metric');
-      row.append(el('span', '', label), el('strong', '', value));
-      parent.append(row);
+
+    function pushHistory(key, sample) {
+      let hist = gpuHistory.get(key);
+      if (!hist) {
+        hist = { util: [], mem: [], temp: [], power: [] };
+        gpuHistory.set(key, hist);
+      }
+      for (const field of ['util', 'mem', 'temp', 'power']) {
+        hist[field].push(sample[field] ?? null);
+        if (hist[field].length > HISTORY_LIMIT) hist[field].shift();
+      }
+      return hist;
     }
+
+    function makeSparkline(values, maxVal, strokeColor) {
+      const ns = 'http://www.w3.org/2000/svg';
+      const svg = document.createElementNS(ns, 'svg');
+      svg.setAttribute('viewBox', '0 0 120 28');
+      svg.setAttribute('preserveAspectRatio', 'none');
+      svg.setAttribute('class', 'spark');
+
+      const valid = values.filter(v => v != null);
+      if (valid.length < 2) return svg;
+
+      const ceil = Math.max(maxVal || 1, ...valid, 1);
+      const step = 120 / Math.max(HISTORY_LIMIT - 1, 1);
+      const offset = HISTORY_LIMIT - values.length;
+      const pts = [];
+      values.forEach((v, i) => {
+        if (v == null) return;
+        const x = ((offset + i) * step).toFixed(1);
+        const y = (26 - Math.min(1, Math.max(0, v / ceil)) * 24).toFixed(1);
+        pts.push(`${x},${y}`);
+      });
+      if (pts.length < 2) return svg;
+
+      const poly = document.createElementNS(ns, 'polyline');
+      poly.setAttribute('fill', 'none');
+      poly.setAttribute('stroke', strokeColor);
+      poly.setAttribute('stroke-width', '1.6');
+      poly.setAttribute('points', pts.join(' '));
+      svg.appendChild(poly);
+      return svg;
+    }
+
+    function barColor(pct, kind = 'util') {
+      if (pct == null) return '#475569';
+      if (kind === 'temp') {
+        if (pct >= 85) return 'var(--red)';
+        if (pct >= 72) return 'var(--amber)';
+        return 'var(--cyan)';
+      }
+      if (kind === 'power') return pct >= 90 ? 'var(--amber)' : 'var(--purple)';
+      if (pct >= 90) return 'var(--amber)';
+      return 'var(--green)';
+    }
+
+    function makeKv(parent, label, value) {
+      const row = el('div', 'kv');
+      row.append(el('span', '', label), el('strong', 'mono', value == null ? '—' : String(value)));
+      parent.appendChild(row);
+    }
+
+    function makeGauge(label, primaryText, pct, color, sparkValues, sparkMax, subItems) {
+      const card = el('div', 'gauge');
+      const top = el('div', 'gauge-top');
+      top.append(el('span', 'gauge-label', label), el('span', 'gauge-value mono', primaryText));
+      card.appendChild(top);
+
+      const bar = el('div', 'bar');
+      const fill = el('div', 'bar-fill');
+      const clamped = pct == null ? 0 : Math.max(0, Math.min(100, pct));
+      fill.style.width = `${clamped}%`;
+      fill.style.background = color;
+      bar.appendChild(fill);
+      card.appendChild(bar);
+
+      card.appendChild(makeSparkline(sparkValues, sparkMax, color));
+
+      if (subItems && subItems.length) {
+        const grid = el('div', 'sub-grid');
+        for (const [k, v] of subItems) {
+          const cell = el('div');
+          cell.append(document.createTextNode(`${k}: `), el('strong', 'mono', v));
+          grid.appendChild(cell);
+        }
+        card.appendChild(grid);
+      }
+      return card;
+    }
+
     function render(data) {
-      const servers = data.servers;
-      $('online-count').textContent = servers.filter(s => s.status === 'online').length + ' / ' + servers.length;
-      $('offline-count').textContent = servers.filter(s => s.status === 'offline').length;
-      $('gpu-count').textContent = servers.reduce((n, s) => n + (s.status === 'online' ? s.snapshot.gpus.length : 0), 0);
+      lastData = data;
+      if (paused) return;
+
+      const servers = data.servers || [];
+      const onlineServers = servers.filter(s => s.status === 'online');
+      let gpuTotal = 0, utilSum = 0, utilCount = 0;
+      let vramUsed = 0, vramTotal = 0, powerDraw = 0, powerLimit = 0, procCount = 0;
+
+      for (const s of onlineServers) {
+        const gpus = s.snapshot?.gpus || [];
+        gpuTotal += gpus.length;
+        for (const g of gpus) {
+          if (g.utilization_percent != null) { utilSum += g.utilization_percent; utilCount++; }
+          if (g.memory_used_mib != null) vramUsed += g.memory_used_mib;
+          if (g.memory_total_mib != null) vramTotal += g.memory_total_mib;
+          if (g.power_w != null) powerDraw += g.power_w;
+          if (g.power_limit_w != null) powerLimit += g.power_limit_w;
+          if (Array.isArray(g.processes)) procCount += g.processes.length;
+        }
+      }
+
+      $('online-count').textContent = `${onlineServers.length} / ${servers.length}`;
+      $('offline-sub').textContent = `${servers.length - onlineServers.length} offline`;
+      $('gpu-count').textContent = String(gpuTotal);
+      $('gpu-sub').textContent = gpuTotal === 1 ? '1 NVIDIA GPU active' : `${gpuTotal} NVIDIA GPUs active`;
+      $('avg-util').textContent = utilCount ? `${(utilSum / utilCount).toFixed(1)}%` : '—';
+      $('fleet-vram').textContent = vramTotal ? `${(vramUsed / 1024).toFixed(1)} / ${(vramTotal / 1024).toFixed(1)} GiB` : '—';
+      $('fleet-vram-sub').textContent = vramTotal ? `${((vramUsed / vramTotal) * 100).toFixed(1)}% allocated` : '—';
+      $('fleet-power').textContent = powerDraw ? `${powerDraw.toFixed(1)} W` : '—';
+      $('fleet-power-sub').textContent = powerLimit ? `of ${powerLimit.toFixed(0)} W cap` : '—';
+      $('fleet-procs').textContent = String(procCount);
+
       const list = $('servers');
       list.replaceChildren();
+
       for (const server of servers) {
         const card = el('article', 'server');
         const top = el('div', 'server-top');
-        const heading = el('div');
-        heading.append(el('h2', '', server.name), el('p', 'muted', server.url));
-        top.append(heading, el('span', 'badge ' + server.status, server.status));
-        card.append(top);
-        const last = server.last_seen ? new Date(server.last_seen * 1000).toLocaleString() : 'Never';
-        card.append(el('p', 'details', `Last successful poll: ${last}`));
-        if (server.status === 'offline' && server.error) card.append(el('p', 'error', server.error));
+        const left = el('div');
+        left.append(el('h2', '', server.name), el('p', 'muted mono', server.url));
+
+        const right = el('div', 'server-meta');
         if (server.status === 'online' && server.snapshot) {
-          const snapshot = server.snapshot;
-          const host = el('p', 'details', `Host: ${snapshot.hostname} · Load (1m): ${number(snapshot.cpu_load_1m_5m_15m?.[0])} · RAM available: ${number(snapshot.memory?.available_mib, ' MiB')}`);
-          card.append(host);
-          if (snapshot.gpu_error) card.append(el('p', 'error', `GPU metrics: ${snapshot.gpu_error}`));
-          const grid = el('div', 'gpu-grid');
-          for (const gpu of snapshot.gpus) {
-            const panel = el('div', 'gpu');
-            panel.append(el('h3', '', `GPU ${gpu.index} · ${gpu.name}`));
-            metric(panel, 'Utilization', number(gpu.utilization_percent, '%'));
-            metric(panel, 'Memory', `${number(gpu.memory_used_mib)} / ${number(gpu.memory_total_mib)} MiB`);
-            metric(panel, 'Temperature', number(gpu.temperature_c, ' °C'));
-            metric(panel, 'Power', number(gpu.power_w, ' W'));
-            grid.append(panel);
-          }
-          card.append(grid);
+          if (server.snapshot.driver_version) right.append(el('span', 'pill mono', `Driver ${server.snapshot.driver_version}`));
+          if (server.snapshot.cuda_version) right.append(el('span', 'pill mono', `CUDA ${server.snapshot.cuda_version}`));
+          if (server.mode) right.append(el('span', 'pill', server.mode === 'stream' ? 'SSE Stream' : 'HTTP Poll'));
         }
-        list.append(card);
+        right.append(el('span', 'badge ' + server.status, server.status));
+        top.append(left, right);
+        card.appendChild(top);
+
+        if (server.status === 'offline' && server.error) {
+          card.appendChild(el('p', 'error mono', `Offline: ${server.error}`));
+        }
+
+        if (server.status === 'online' && server.snapshot) {
+          const snap = server.snapshot;
+          const hostBar = el('div', 'host-bar');
+          const addHost = (k, v) => {
+            const box = el('div', 'host-stat');
+            box.append(el('div', 'k', k), el('div', 'v mono', v));
+            hostBar.appendChild(box);
+          };
+          addHost('Host', snap.hostname || '—');
+          addHost('CPU', snap.cpu_percent != null
+            ? `${fmt(snap.cpu_percent, '%')} (${snap.cpu_count ?? '?'} cores)`
+            : `${snap.cpu_count ?? '?'} cores`);
+          const load = snap.cpu_load_1m_5m_15m;
+          addHost('Load (1/5/15m)', load ? load.map(v => fmt(v, '', 2)).join(' / ') : '—');
+          if (snap.memory) {
+            const m = snap.memory;
+            const usedGiB = ((m.used_mib ?? (m.total_mib - m.available_mib)) / 1024).toFixed(1);
+            const totGiB = (m.total_mib / 1024).toFixed(1);
+            const pct = m.total_mib ? Math.round(((m.used_mib ?? (m.total_mib - m.available_mib)) / m.total_mib) * 100) : 0;
+            addHost('RAM Used', `${usedGiB} / ${totGiB} GiB (${pct}%)`);
+            if (m.swap_total_mib) {
+              addHost('Swap', `${(m.swap_used_mib / 1024).toFixed(1)} / ${(m.swap_total_mib / 1024).toFixed(1)} GiB`);
+            }
+          } else {
+            addHost('RAM', '—');
+          }
+          addHost('Uptime', fmtUptime(snap.uptime_seconds));
+          if (snap.network) {
+            addHost('Host Net', `↓ ${fmtRate(snap.network.rx_kbps)} · ↑ ${fmtRate(snap.network.tx_kbps)}`);
+          }
+          card.appendChild(hostBar);
+
+          if (snap.gpu_error) {
+            card.appendChild(el('p', 'error mono', `GPU metrics error: ${snap.gpu_error}`));
+          }
+
+          const grid = el('div', 'gpu-grid');
+          for (const gpu of (snap.gpus || [])) {
+            const gKey = `${server.name}:${gpu.uuid || gpu.index}`;
+            const memPct = (gpu.memory_total_mib && gpu.memory_used_mib != null)
+              ? (gpu.memory_used_mib / gpu.memory_total_mib) * 100 : null;
+            const powerPct = (gpu.power_limit_w && gpu.power_w != null)
+              ? (gpu.power_w / gpu.power_limit_w) * 100 : null;
+            const hist = pushHistory(gKey, {
+              util: gpu.utilization_percent,
+              mem: memPct,
+              temp: gpu.temperature_c,
+              power: gpu.power_w,
+            });
+
+            const panel = el('div', 'gpu');
+
+            // GPU Header
+            const gHead = el('div', 'gpu-head');
+            const gTitle = el('div', 'gpu-title');
+            gTitle.append(
+              el('h3', '', `GPU ${gpu.index} · ${gpu.name}`),
+              el('span', 'muted mono', [gpu.architecture, gpu.pci_bus_id].filter(Boolean).join(' · '))
+            );
+            const gBadges = el('div', 'gpu-badges');
+            if (gpu.pstate) gBadges.append(el('span', 'pill mono', gpu.pstate));
+            const activeThrottles = (gpu.throttle_reasons || []).filter(r => r !== 'gpu_idle' && r !== 'applications_clocks_setting');
+            if (activeThrottles.length) {
+              gBadges.append(el('span', 'pill warn', `Throttle: ${activeThrottles.join(', ')}`));
+            } else if (gpu.throttle_reasons) {
+              gBadges.append(el('span', 'pill ok', gpu.throttle_reasons.includes('gpu_idle') ? 'Idle' : 'No Throttling'));
+            }
+            gHead.append(gTitle, gBadges);
+            panel.appendChild(gHead);
+
+            // 4 Hero Gauges
+            const gauges = el('div', 'gauges');
+            gauges.append(
+              makeGauge(
+                'GPU Utilization',
+                fmt(gpu.utilization_percent, '%', 0),
+                gpu.utilization_percent,
+                barColor(gpu.utilization_percent, 'util'),
+                hist.util, 100,
+                [
+                  ['Mem Ctrl', fmt(gpu.memory_util_percent, '%', 0)],
+                  ['Encoder', fmt(gpu.encoder_util_percent, '%', 0)],
+                  ['Decoder', fmt(gpu.decoder_util_percent, '%', 0)],
+                  ['JPEG / OFA', `${fmt(gpu.jpeg_util_percent, '%', 0)} / ${fmt(gpu.ofa_util_percent, '%', 0)}`],
+                ]
+              ),
+              makeGauge(
+                'VRAM',
+                gpu.memory_total_mib != null
+                  ? `${Math.round(gpu.memory_used_mib ?? 0)} / ${Math.round(gpu.memory_total_mib)} MiB`
+                  : '—',
+                memPct,
+                barColor(memPct, 'util'),
+                hist.mem, 100,
+                [
+                  ['Used %', fmt(memPct, '%', 1)],
+                  ['Free', fmt(gpu.memory_free_mib, ' MiB', 0)],
+                  ['Reserved', fmt(gpu.memory_reserved_mib, ' MiB', 0)],
+                  ['BAR1', gpu.bar1_total_mib != null ? `${Math.round(gpu.bar1_used_mib ?? 0)} / ${Math.round(gpu.bar1_total_mib)} MiB` : '—'],
+                ]
+              ),
+              makeGauge(
+                'Temperature & Fan',
+                fmt(gpu.temperature_c, ' °C', 0),
+                gpu.temperature_c != null ? (gpu.temperature_c / (gpu.temp_max_c || 95)) * 100 : null,
+                barColor(gpu.temperature_c, 'temp'),
+                hist.temp, gpu.temp_max_c || 95,
+                [
+                  ['Fan Speed', fmt(gpu.fan_speed_percent, '%', 0)],
+                  ['Mem Temp', fmt(gpu.memory_temperature_c, ' °C', 0)],
+                  ['Slowdown', fmt(gpu.temp_slowdown_c, ' °C', 0)],
+                  ['Max Temp', fmt(gpu.temp_max_c, ' °C', 0)],
+                ]
+              ),
+              makeGauge(
+                'Power Draw',
+                gpu.power_limit_w != null
+                  ? `${fmt(gpu.power_w, ' W', 1)} / ${fmt(gpu.power_limit_w, ' W', 0)}`
+                  : fmt(gpu.power_w, ' W', 1),
+                powerPct,
+                barColor(powerPct, 'power'),
+                hist.power, gpu.power_limit_w || 350,
+                [
+                  ['Power %', fmt(powerPct, '%', 1)],
+                  ['Default Cap', fmt(gpu.power_default_limit_w, ' W', 0)],
+                  ['Min / Max', `${fmt(gpu.power_min_limit_w, 'W', 0)} / ${fmt(gpu.power_max_limit_w, 'W', 0)}`],
+                  ['State', gpu.power_state || gpu.pstate || '—'],
+                ]
+              )
+            );
+            panel.appendChild(gauges);
+
+            // Clocks, PCIe & Active Processes
+            const sections = el('div', 'sections');
+
+            const clockBox = el('div', 'box');
+            clockBox.appendChild(el('div', 'box-title', 'Clocks (Current / Max)'));
+            const clk = gpu.clocks_mhz || {};
+            const mclk = gpu.max_clocks_mhz || {};
+            makeKv(clockBox, 'Graphics', `${fmt(clk.graphics, ' MHz', 0)} / ${fmt(mclk.graphics, ' MHz', 0)}`);
+            makeKv(clockBox, 'SM', `${fmt(clk.sm, ' MHz', 0)} / ${fmt(mclk.sm, ' MHz', 0)}`);
+            makeKv(clockBox, 'Memory', `${fmt(clk.memory, ' MHz', 0)} / ${fmt(mclk.memory, ' MHz', 0)}`);
+            makeKv(clockBox, 'Video', `${fmt(clk.video, ' MHz', 0)} / ${fmt(mclk.video, ' MHz', 0)}`);
+            sections.appendChild(clockBox);
+
+            const pcieBox = el('div', 'box');
+            pcieBox.appendChild(el('div', 'box-title', 'PCIe Interconnect'));
+            const pcie = gpu.pcie || {};
+            makeKv(pcieBox, 'Link Current', pcie.gen_current != null ? `Gen ${pcie.gen_current} ×${pcie.width_current ?? '?'}` : '—');
+            makeKv(pcieBox, 'Link Max', pcie.gen_max != null ? `Gen ${pcie.gen_max} ×${pcie.width_max ?? '?'}` : '—');
+            makeKv(pcieBox, 'TX Throughput', fmtRate(pcie.tx_kbps));
+            makeKv(pcieBox, 'RX Throughput', fmtRate(pcie.rx_kbps));
+            makeKv(pcieBox, 'Replay Counter', pcie.replay_counter != null ? String(pcie.replay_counter) : '—');
+            sections.appendChild(pcieBox);
+
+            const procBox = el('div', 'box');
+            const procs = gpu.processes || [];
+            procBox.appendChild(el('div', 'box-title', `Active GPU Processes (${procs.length})`));
+            if (!procs.length) {
+              procBox.appendChild(el('p', 'muted', 'No active CUDA or graphics processes'));
+            } else {
+              const table = el('table', 'proc-table');
+              const thead = el('thead');
+              const hrow = el('tr');
+              hrow.append(el('th', '', 'PID'), el('th', '', 'Type'), el('th', '', 'Process'), el('th', 'right', 'VRAM'));
+              thead.appendChild(hrow);
+              table.appendChild(thead);
+              const tbody = el('tbody');
+              for (const p of procs) {
+                const tr = el('tr');
+                const shortName = p.name ? p.name.split('/').pop() : '—';
+                const nameTd = el('td', 'mono', shortName);
+                if (p.name) nameTd.title = p.name;
+                tr.append(
+                  el('td', 'mono', p.pid != null ? String(p.pid) : '—'),
+                  el('td', '', p.type || '—'),
+                  nameTd,
+                  el('td', 'right mono', fmt(p.used_memory_mib, ' MiB', 0))
+                );
+                tbody.appendChild(tr);
+              }
+              table.appendChild(tbody);
+              procBox.appendChild(table);
+            }
+            sections.appendChild(procBox);
+            panel.appendChild(sections);
+
+            // Expandable Hardware & Advanced Details
+            const drawerId = `hw:${gKey}`;
+            const details = el('details', 'hw-details');
+            if (openDrawers.has(drawerId)) details.open = true;
+            details.addEventListener('toggle', () => {
+              if (details.open) openDrawers.add(drawerId);
+              else openDrawers.delete(drawerId);
+            });
+            details.appendChild(el('summary', '', 'All Hardware, Mode & Driver Details'));
+            const dGrid = el('div', 'details-grid');
+            const modes = gpu.modes || {};
+            const enc = gpu.encoder_stats || {};
+            makeKv(dGrid, 'UUID', gpu.uuid);
+            makeKv(dGrid, 'Serial', gpu.serial);
+            makeKv(dGrid, 'VBIOS', gpu.vbios_version);
+            makeKv(dGrid, 'Brand', gpu.brand);
+            makeKv(dGrid, 'Persistence Mode', modes.persistence_mode);
+            makeKv(dGrid, 'Compute Mode', modes.compute_mode);
+            makeKv(dGrid, 'Display Active', modes.display_active);
+            makeKv(dGrid, 'MIG Mode', modes.mig_mode);
+            makeKv(dGrid, 'Encoder Sessions', enc.sessions);
+            makeKv(dGrid, 'Encoder FPS / Lat', enc.avg_fps != null ? `${fmt(enc.avg_fps, ' fps', 1)} / ${fmt(enc.avg_latency_us, ' µs', 0)}` : '—');
+            makeKv(dGrid, 'Event Reasons', (gpu.throttle_reasons || []).length ? gpu.throttle_reasons.join(', ') : 'None');
+            if (gpu.ecc_errors) {
+              makeKv(dGrid, 'ECC Volatile (1b/2b)', `${gpu.ecc_errors.volatile_single ?? 0} / ${gpu.ecc_errors.volatile_double ?? 0}`);
+              makeKv(dGrid, 'ECC Aggregate (1b/2b)', `${gpu.ecc_errors.aggregate_single ?? 0} / ${gpu.ecc_errors.aggregate_double ?? 0}`);
+            }
+            details.appendChild(dGrid);
+            panel.appendChild(details);
+
+            grid.appendChild(panel);
+          }
+          card.appendChild(grid);
+        }
+
+        list.appendChild(card);
       }
-      $('notice').textContent = `Updated ${new Date(data.generated_at * 1000).toLocaleTimeString()} · Refreshes every ${data.poll_interval_seconds}s`;
+
+      $('notice').textContent = `Updated ${new Date(data.generated_at * 1000).toLocaleTimeString()}`;
     }
-    async function refresh() {
+
+    function setLiveStatus(state, label) {
+      const pill = $('live-pill');
+      pill.className = 'live-pill' + (state ? ' ' + state : '');
+      $('live-label').textContent = label;
+    }
+
+    $('pause-btn').addEventListener('click', () => {
+      paused = !paused;
+      $('pause-btn').textContent = paused ? 'Resume' : 'Pause';
+      if (paused) {
+        setLiveStatus('paused', 'PAUSED');
+      } else {
+        setLiveStatus('', 'LIVE');
+        if (lastData) render(lastData);
+      }
+    });
+
+    let pollTimer = null;
+    async function pollOnce() {
       try {
-        const response = await fetch('/api/servers', {cache:'no-store'});
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        render(await response.json());
-      } catch (error) { $('notice').textContent = `Connection failed: ${error.message}`; }
+        const resp = await fetch('/api/servers', { cache: 'no-store' });
+        if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+        render(await resp.json());
+      } catch (err) {
+        setLiveStatus('offline', 'OFFLINE');
+        $('notice').textContent = `Connection failed: ${err.message}`;
+      }
     }
-    refresh();
-    setInterval(() => { if (!document.hidden) refresh(); }, 5000);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) refresh(); });
+
+    function startStream() {
+      if (typeof EventSource === 'undefined') {
+        pollOnce();
+        pollTimer = setInterval(pollOnce, 2000);
+        return;
+      }
+      const source = new EventSource('/api/stream');
+      source.onopen = () => {
+        if (pollTimer) { clearInterval(pollTimer); pollTimer = null; }
+        if (!paused) setLiveStatus('', 'LIVE');
+      };
+      source.onmessage = event => {
+        try {
+          if (!paused) setLiveStatus('', 'LIVE');
+          render(JSON.parse(event.data));
+        } catch (err) {
+          $('notice').textContent = `Parse error: ${err.message}`;
+        }
+      };
+      source.onerror = () => {
+        if (!paused) setLiveStatus('offline', 'RECONNECTING');
+        if (!pollTimer) {
+          pollTimer = setInterval(() => { if (!document.hidden) pollOnce(); }, 3000);
+        }
+      };
+    }
+
+    startStream();
   </script>
 </body>
 </html>

@@ -89,12 +89,22 @@ case "$mode" in
         echo "Detected IP: $detected_ip"
         "$project_dir/run-agent.sh" "$detected_ip" "$agent_port" &
         agent_pid=$!
-        trap 'kill "$agent_pid" 2>/dev/null || true; wait "$agent_pid" 2>/dev/null || true' EXIT INT TERM
+        main_pid=""
+        cleanup_both() {
+            [ -n "$main_pid" ] && kill "$main_pid" 2>/dev/null || true
+            kill "$agent_pid" 2>/dev/null || true
+            [ -n "$main_pid" ] && wait "$main_pid" 2>/dev/null || true
+            wait "$agent_pid" 2>/dev/null || true
+        }
+        trap 'cleanup_both; exit 0' INT TERM
+        trap cleanup_both EXIT
         if [ -n "$dashboard_port" ]; then
-            "$project_dir/run-main.sh" "$config_file" "$detected_ip" "$dashboard_port"
+            "$project_dir/run-main.sh" "$config_file" "$detected_ip" "$dashboard_port" &
         else
-            "$project_dir/run-main.sh" "$config_file" "$detected_ip"
+            "$project_dir/run-main.sh" "$config_file" "$detected_ip" &
         fi
+        main_pid=$!
+        wait "$main_pid"
         ;;
     *)
         echo "Unknown mode: $mode" >&2

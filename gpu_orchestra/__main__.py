@@ -13,6 +13,7 @@ def main():
     agent = commands.add_parser("agent", help="Run on each GPU server")
     agent.add_argument("--bind", default="auto", help="Bind IP address or 'auto' to detect local IP")
     agent.add_argument("--port", type=int, default=DEFAULT_AGENT_PORT, help="TCP port in 7000-7999 (default: 7765)")
+    agent.add_argument("--interval", type=float, default=None, help="Sample interval in seconds for real-time stream (default: 1.0)")
     coordinator = commands.add_parser("coordinator", help="Run the dashboard and poll agents")
     coordinator.add_argument("--config", default="servers.json")
     coordinator.add_argument("--bind", default="auto", help="Bind IP address or 'auto' to detect local IP")
@@ -34,7 +35,7 @@ def main():
                 peer = urllib.parse.urlsplit(servers[0]["url"]).hostname
             print(detect_local_ip(peer_host=peer))
         elif args.command == "agent":
-            serve_agent(args.bind, args.port)
+            serve_agent(args.bind, args.port, interval=args.interval)
         else:
             token = os.environ.get("GPU_ORCHESTRA_TOKEN")
             if not token:

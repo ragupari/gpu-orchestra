@@ -43,6 +43,8 @@ All agent and coordinator ports are restricted to the range **7000–7999** (def
    ```sh
    ./run.sh main servers.json 7081
    ./run.sh both                       # Run both local agent and coordinator on one machine
+   ./start-cluster.sh                  # Start all agents in servers.json over SSH + coordinator
+   ./start-cluster.sh stop             # Stop all agents listed in servers.json
    ```
 
    Set `GPU_ORCHESTRA_IP` to override automatic IP detection on multi-interface hosts.
