@@ -7,6 +7,7 @@ import os
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 from .metrics import collect_snapshot
+from .network import resolve_bind_address, validate_port
 
 logger = logging.getLogger(__name__)
 
@@ -47,6 +48,8 @@ def make_agent_handler(token):
 
 
 def serve_agent(bind, port):
+    validate_port(port)
+    bind = resolve_bind_address(bind)
     token = os.environ.get("GPU_ORCHESTRA_TOKEN")
     if not token:
         raise ValueError("GPU_ORCHESTRA_TOKEN must be set on every agent")

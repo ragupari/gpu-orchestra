@@ -1,5 +1,6 @@
 """Poll an explicit set of agents and serve a local status dashboard."""
 
+import errno
 import json
 import logging
 import threading
@@ -9,6 +10,8 @@ import urllib.parse
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+
+from .network import find_available_port, resolve_bind_address, validate_port
 
 logger = logging.getLogger(__name__)
 
@@ -28,7 +31,10 @@ def load_config(path):
         url = urllib.parse.urlsplit(server.get("url", ""))
         if (url.scheme != "http" or not url.hostname or url.username or url.password
                 or url.path not in ("", "/") or url.query or url.fragment):
-            raise ValueError("Server URL must be an HTTP origin, e.g. http://10.0.0.2:8765")
+            raise ValueError("Server URL must be an HTTP origin, e.g. http://10.0.0.2:7765")
+        if url.port is None:
+            raise ValueError("Server URL must include an explicit port in 7000-7999, e.g. http://10.0.0.2:7765")
+        validate_port(url.port)
     interval = config.get("poll_interval_seconds", 10)
     if not isinstance(interval, (int, float)) or not 2 <= interval <= 3600:
         raise ValueError("poll_interval_seconds must be between 2 and 3600")
@@ -113,11 +119,23 @@ def make_dashboard_handler(monitor):
     return DashboardHandler
 
 
-def serve_coordinator(config_path, token, bind, port):
+def serve_coordinator(config_path, token, bind, port, auto_port=False):
+    validate_port(port)
     servers, interval = load_config(config_path)
+    first_host = urllib.parse.urlsplit(servers[0]["url"]).hostname
+    bind = resolve_bind_address(bind, peer_host=first_host)
     monitor = Monitor(servers, token, interval)
     worker = threading.Thread(target=monitor.run, daemon=True)
-    server = ThreadingHTTPServer((bind, port), make_dashboard_handler(monitor))
+    handler = make_dashboard_handler(monitor)
+    try:
+        server = ThreadingHTTPServer((bind, port), handler)
+    except OSError as exc:
+        if not auto_port or exc.errno != errno.EADDRINUSE:
+            raise
+        fallback_port = find_available_port(bind, port)
+        logger.warning("Port %d is in use on %s; using %d instead", port, bind, fallback_port)
+        port = fallback_port
+        server = ThreadingHTTPServer((bind, port), handler)
     logger.info("Coordinator listening on http://%s:%d with %d server(s); poll interval %s seconds",
                 bind, port, len(servers), interval)
     worker.start()
